@@ -74,7 +74,15 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
   let ok = json!({ "ok": true });
   match path {
     "/" | "/state" => Ok(serde_json::to_value(d.state()).unwrap()),
-    "/health" => Ok(json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION") })),
+    "/health" => {
+      let st = d.state();
+      let g = st.gpu.unwrap_or_default();
+      Ok(json!({
+        "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"),
+        "gpu": { "holder": g.holder, "tainted": g.tainted },
+      }))
+    }
+    "/gpu" => Ok(crate::gpu::summary(&d.state())),
     "/tabs" => {
       let p = project()?;
       let st = d.state();
@@ -100,6 +108,22 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
     "/reload" => {
       let p = project()?;
       d.tab_action(tab_id(&p)?, "reload", None)?;
+      Ok(ok)
+    }
+    "/resume" => {
+      let p = project()?;
+      d.tab_resume(tab_id(&p)?)?;
+      Ok(ok)
+    }
+    "/project_set" => {
+      let heavy = match q.get("heavy").map(String::as_str) {
+        None => None,
+        Some("true" | "1" | "yes") => Some(true),
+        Some("false" | "0" | "no") => Some(false),
+        Some(h) => return Err(format!("heavy must be true or false, not {h:?}")),
+      };
+      let o = |k: &str| q.get(k).map(String::as_str);
+      d.project_set(need("name")?, heavy, o("command"), o("host"))?;
       Ok(ok)
     }
     "/project" => {
@@ -213,6 +237,10 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
     "project_add" => d.project_add(s("name")?, opt("path"), opt("host"), opt("command")).map(|_| None),
     "project_select" => d.project_select(s("name")?).map(|_| None),
     "project_close" => d.project_close(s("name")?).map(|_| None),
+    "project_set" => d
+      .project_set(s("name")?, m.get("heavy").and_then(Value::as_bool), opt("command"), opt("host"))
+      .map(|_| None),
+    "tab_resume" => d.tab_resume(n("id")?).map(|_| None),
     "project_move" => d.project_move(s("name")?, n("to")? as usize).map(|_| None),
     "tab_new" => d.tab_open(s("project")?, s("url")?).map(|_| None),
     "tab_select" => d.tab_select(s("project")?, n("id")?).map(|_| None),

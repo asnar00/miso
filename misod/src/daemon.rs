@@ -2,6 +2,7 @@
 //! stream every connected interface listens to. Everything that changes state goes
 //! through here, whether it came from the HTTP API or the WebSocket.
 
+use crate::gpu;
 use crate::state::{Frame, Project, State, Tab, STATUSES};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -47,6 +48,7 @@ pub struct Scrollback {
 pub struct Config {
   pub home: PathBuf,
   pub port: u16,
+  pub gpu: gpu::Settings,
 }
 
 impl Config {
@@ -56,7 +58,7 @@ impl Config {
       .map(PathBuf::from)
       .unwrap_or_else(|| user_home().join(".miso"));
     let port = std::env::var("MISO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8720);
-    Config { home, port }
+    Config { home, port, gpu: gpu::Settings::from_env() }
   }
   pub fn state_path(&self) -> PathBuf {
     self.home.join("state.json")
@@ -91,10 +93,13 @@ impl Daemon {
     if first_run && st.projects.is_empty() {
       let path = user_home().join("projects").join("miso");
       if path.is_dir() {
-        st.projects.push(Project::new("miso".into(), path.to_string_lossy().into(), None, None));
+        let mut p = Project::new("miso".into(), path.to_string_lossy().into(), None, None);
+        p.heavy = config.gpu.heavy_by_default("miso");
+        st.projects.push(p);
         st.active = Some("miso".into());
       }
     }
+    gpu::init(&mut st, &config.home, &config.gpu);
     if let Err(e) = st.save(&config.state_path()) {
       eprintln!("misod: can't write {}: {e}", config.state_path().display());
     }
@@ -117,8 +122,14 @@ impl Daemon {
   }
 
   /// Change the state; it's saved and broadcast shortly after (changes are batched).
+  /// The GPU rules' derived fields are brought up to date after every change.
   pub fn update<T>(&self, f: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
-    let r = f(&mut self.state.lock().unwrap())?;
+    let r = {
+      let mut st = self.state.lock().unwrap();
+      let r = f(&mut st);
+      gpu::enforce(&mut st);
+      r?
+    };
     self.dirty.notify_one();
     Ok(r)
   }
@@ -175,7 +186,9 @@ impl Daemon {
       if st.projects.iter().any(|p| p.name == name) {
         return Err(format!("{name} is already open"));
       }
-      st.projects.push(Project::new(name.clone(), path, host, command));
+      let mut p = Project::new(name.clone(), path, host, command);
+      p.heavy = self.config.gpu.heavy_by_default(&name);
+      st.projects.push(p);
       st.active = Some(name.clone());
       Ok(())
     })
@@ -185,6 +198,7 @@ impl Daemon {
     self.update(|st| {
       st.project(name)?;
       st.active = Some(name.to_string());
+      gpu::take_on_select(st, name);
       Ok(())
     })
   }
@@ -211,6 +225,38 @@ impl Daemon {
       let p = st.projects.remove(i);
       let to = to.min(st.projects.len());
       st.projects.insert(to, p);
+      Ok(())
+    })
+  }
+
+  /// Change a project's settings; None leaves a field as it is. An empty command or
+  /// host clears it (a changed command or host applies to the next terminal started).
+  pub fn project_set(
+    &self,
+    name: &str,
+    heavy: Option<bool>,
+    command: Option<&str>,
+    host: Option<&str>,
+  ) -> Result<(), String> {
+    let clean = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    self.update(|st| {
+      let p = st.project_mut(name)?;
+      if let Some(c) = command {
+        p.command = clean(c);
+      }
+      if let Some(h) = host {
+        p.host = clean(h);
+      }
+      if let Some(h) = heavy {
+        let was = p.heavy;
+        p.heavy = h;
+        // newly heavy with pages: it takes the GPU only if nobody has it
+        let has_page = p.tabs.iter().any(|t| !t.held);
+        let g = gpu::gpu_mut(st);
+        if h && !was && has_page && g.holder.is_none() && !g.tainted {
+          g.holder = Some(name.to_string());
+        }
+      }
       Ok(())
     })
   }
@@ -248,25 +294,28 @@ impl Daemon {
 
   pub fn tab_open(&self, project: &str, url: &str) -> Result<Tab, String> {
     let url = normalize_url(url)?;
-    self.update(|st| {
-      st.project(project)?;
+    let id = self.update(|st| {
+      gpu::take(st, project)?;
       let id = st.next_id;
       st.next_id += 1;
-      let tab = Tab { id, url, title: String::new(), loading: true, extra: Default::default() };
+      let tab = Tab { id, url, title: String::new(), loading: true, ..Default::default() };
       let p = st.project_mut(project)?;
-      p.tabs.push(tab.clone());
+      p.tabs.push(tab);
       p.active_tab = Some(id);
-      Ok(tab)
-    })
+      Ok(id)
+    })?;
+    // as it is after the GPU rules
+    Ok(self.state.lock().unwrap().tab_mut(id).cloned().expect("just made"))
   }
 
   pub fn tab_select(&self, project: &str, id: u64) -> Result<(), String> {
     self.update(|st| {
       let p = st.project_mut(project)?;
-      if !p.tabs.iter().any(|t| t.id == id) {
-        return Err(format!("no tab {id} in {project}"));
-      }
+      let held = p.tabs.iter().find(|t| t.id == id).ok_or(format!("no tab {id} in {project}"))?.held;
       p.active_tab = Some(id);
+      if !held {
+        gpu::take_on_select(st, project);
+      }
       Ok(())
     })
   }
@@ -302,28 +351,41 @@ impl Daemon {
 
   /// A webview action, carried out by the app (broadcast as `cmd`). Navigating also
   /// records the new url, so a window that starts later opens the tab there.
+  /// Navigating, reloading, back and forward load a page: the tab's project takes the
+  /// GPU (refused while it's tainted, for a heavy project) and the tab is no longer held.
   pub fn tab_action(&self, id: u64, op: &str, url: Option<&str>) -> Result<(), String> {
     let url = match op {
-      "navigate" => {
-        let u = normalize_url(url.ok_or("url needed")?)?;
-        self.update(|st| {
-          let t = st.tab_mut(id).ok_or(format!("no tab {id}"))?;
-          t.url = u.clone();
-          t.loading = true;
-          Ok(())
-        })?;
-        Some(u)
-      }
-      "back" | "forward" | "reload" | "devtools" => {
-        if self.state.lock().unwrap().tab_mut(id).is_none() {
-          return Err(format!("no tab {id}"));
-        }
-        None
-      }
+      "navigate" => Some(normalize_url(url.ok_or("url needed")?)?),
+      "back" | "forward" | "reload" | "devtools" => None,
       _ => return Err(format!("unknown op {op:?}")),
     };
+    self.update(|st| {
+      let project = st.project_of(id)?;
+      if op != "devtools" {
+        gpu::take(st, &project)?;
+      }
+      let t = st.tab_mut(id).expect("found above");
+      if op != "devtools" {
+        t.held = false;
+      }
+      if let Some(u) = &url {
+        t.url = u.clone();
+        t.loading = true;
+      }
+      Ok(())
+    })?;
     let _ = self.events.send(Event::Cmd { op: op.to_string(), tab: id, url });
     Ok(())
+  }
+
+  /// Load a paused or held tab again (Ash clicked resume): its project takes the GPU.
+  pub fn tab_resume(&self, id: u64) -> Result<(), String> {
+    self.update(|st| {
+      let project = st.project_of(id)?;
+      gpu::take(st, &project)?;
+      st.tab_mut(id).expect("found above").held = false;
+      Ok(())
+    })
   }
 
   // ------------------------------------------------------------ terminals

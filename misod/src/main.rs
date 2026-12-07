@@ -8,6 +8,7 @@
 //! $MISO_HOME/misod.log).
 
 mod daemon;
+mod gpu;
 mod server;
 mod state;
 
@@ -39,6 +40,7 @@ async fn main() {
 
   let d = Daemon::new(config);
   tokio::spawn(d.clone().saver());
+  tokio::spawn(gpu::poll(d.clone()));
   let app = server::router(d.clone());
   // Stop on SIGTERM/ctrl-c without waiting for WebSocket connections to end.
   tokio::spawn(async move {

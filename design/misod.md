@@ -7,7 +7,7 @@ and update this file in the same commit.
 
 - **misod** (a separate binary in this workspace, crate `misod/`): owns everything that must
   outlive the window. Projects and tabs (the state), each project's pseudo-terminal
-  (portable-pty) and its scrollback, the agent statuses, and later the GPU rules. Serves
+  (portable-pty) and its scrollback, the agent statuses, and the GPU rules. Serves
   the HTTP API for agents and a WebSocket for the app's interface. No Tauri, no CEF.
   Rust, tokio + axum. Started at login by launchd (`org.mgr.misod`) on macOS; the app
   also starts it, detached, if it isn't answering (so it works on Linux/Windows too).
@@ -26,6 +26,10 @@ webviews with no tab are closed; the selected project's selected tab is shown.
 | --- | --- | --- |
 | `MISO_HOME` | `~/.miso` | state.json, `misod.log`, `misod.pid`, `token`; when set explicitly, also the app's Chromium profile (`cef/`) |
 | `MISO_PORT` | `8720` | misod listens on 127.0.0.1:`MISO_PORT` (HTTP API and `/ws`) |
+| `MISO_GPU_CMD` | `~/projects/mgr/miso/miso` if it exists | the taint check, run as `<cmd> gpu --json`; empty: no taint check |
+| `MISO_GPU_POLL` | `10` | seconds between taint checks |
+| `MISO_BOOT_TIME` | the system's (`kern.boottime`, `/proc/stat` btime) | boot time in epoch seconds, for boot holds; empty: no boot holds |
+| `MISO_KEEP_LIVE` | mgr's `miso/settings.json` `keep_live`, else `mgr,msg,huddle` | comma-separated projects that start not heavy |
 
 Tests and parallel development use their own `MISO_HOME` and `MISO_PORT` (never the
 defaults, which belong to the copy Ash is using). The app passes both on to the misod it
@@ -60,16 +64,20 @@ Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/s
       "command": "claude",
       "heavy": false,
       "status": "idle",
-      "tabs": [ { "id": 3, "url": "http://localhost:8700/", "title": "mgr", "loading": false } ],
+      "tabs": [ { "id": 3, "url": "http://localhost:8700/", "title": "mgr", "loading": false,
+                  "paused": false, "held": false } ],
       "active_tab": 3
     }
-  ]
+  ],
+  "gpu": { "holder": "ftr", "tainted": false, "reasons": [], "recoveries": 0, "resets": 0,
+           "since": null, "checked": true }
 }
 ```
 
 - `host`: null for local; an ssh destination for a remote project (step 7).
 - `command`: typed into a new terminal once it starts (null: just the shell).
-- `heavy`: GPU-heavy (step 5). `status`: `working` | `waiting` | `idle` | `unknown` (step 4).
+- `heavy`: GPU-heavy (see GPU rules). `status`: `working` | `waiting` | `idle` | `unknown` (step 4).
+- Tab `paused`, `held` and `gpu`: see GPU rules.
 - Unknown fields are preserved (`#[serde(flatten)] extra`), so a newer piece can add
   fields without an older one dropping them.
 
@@ -89,7 +97,45 @@ to the selected project; `tab` defaults to that project's selected tab.
 | `/reload?project=P&tab=ID` | reload |
 | `/project?name=P` | select a project |
 | `/status?project=P&status=S` | set an agent status (step 4's hook calls this) |
-| `/health` | `{"ok": true, "pid": N, "version": "..."}` |
+| `/project_set?name=P&heavy=true\|false&command=C&host=H` | change a project's settings; each field optional, an empty `command`/`host` clears it (applies to the next terminal) |
+| `/resume?project=P&tab=ID` | load a paused or held tab again (its project takes the GPU) |
+| `/gpu` | `{holder, tainted, reasons, recoveries, resets, since, checked, heavy: [{name, live, paused, held}]}` |
+| `/health` | `{"ok": true, "pid": N, "version": "...", "gpu": {"holder", "tainted"}}` |
+
+## GPU rules
+
+Ported from the iTerm2 miso (`~/projects/mgr/CLAUDE.md`): WebGPU pages have hung the
+GPU and crashed the Mac (`ftr/design/reboot-hunt.md`). misod enforces them in state;
+the app just doesn't make webviews for tabs that aren't live.
+
+- **Heavy projects.** `heavy` defaults to true, except for `MISO_KEEP_LIVE`. A state
+  written before these rules (no `gpu` field) gets the defaults applied once.
+  Non-heavy projects are never paused or held.
+- **One live GPU page.** At most one heavy project's pages are live: `gpu.holder`.
+  Every other heavy project's tabs are `paused` (derived after every change: paused =
+  heavy and not the holder). Latest request wins: `/open`, `/navigate`, `/reload`
+  (and `tab_new`, `tab_action` navigate/back/forward/reload), `/resume`/`tab_resume`,
+  and selecting a tab (`/select`, `tab_select`) or a project (`/project`,
+  `project_select`) that has a tab that isn't held, all make that project the holder.
+  The holder's hidden tabs stay live.
+- **Taint.** misod runs `$MISO_GPU_CMD gpu --json` every `MISO_GPU_POLL` seconds and
+  copies `tainted`, `reasons`, `recoveries`, `resets`, `since` into `gpu` (`checked`:
+  it answered at least once; if it stops answering the last answer stands). While
+  tainted nobody holds the GPU, every heavy tab is paused, and the requests above that
+  load a page in a heavy project are refused with an error saying why and that
+  `miso gpu clear` lifts it (selecting is allowed; the page stays paused). When the
+  taint clears nothing reloads by itself.
+- **Boot holds.** On misod's first start since the machine booted (boot time vs the
+  one remembered in `$MISO_HOME/booted`, ±5 s), every heavy tab gets `held: true` and
+  nobody holds the GPU. A held tab has no page until its agent loads one in it
+  (`/navigate`, `/reload`) or Ash resumes it; selecting it doesn't. New tabs are never
+  held. So a page that crashed the Mac can't reload itself.
+- **The app**: a tab is live when neither `paused` nor `held`. Only live tabs are passed
+  to `webviews_sync` (closing the webview is the pause; resuming makes a new one at the
+  tab's `url`). If the selected tab isn't live the content pane shows a placeholder:
+  who has the GPU (click: `tab_resume`), the hold (click: `tab_resume`), or the taint
+  and `miso gpu clear` (not clickable). Refusals of `tab_new`/`tab_action`/`tab_resume`
+  are shown briefly in the top bar.
 
 ## Requests from web pages (`token`)
 
@@ -127,10 +173,12 @@ interface → misod:
 | `pty_write` | `project`, `data` (text) |
 | `pty_resize` | `project`, `cols`, `rows` |
 | `project_add` | `name`, `path`?, `host`?, `command`? |
+| `project_set` | `name`, `heavy`? (bool), `command`?, `host`? (as `/project_set`) |
 | `project_select` / `project_close` | `name` |
 | `project_move` | `name`, `to` |
 | `tab_new` | `project`, `url` |
 | `tab_select` / `tab_close` | `project`, `id` |
+| `tab_resume` | `id` (load a paused or held tab; refused while tainted) |
 | `tab_action` | `id`, `op`, `url`? (misod turns it into a `cmd` broadcast) |
 | `tab_update` | `id`, `url`?, `title`?, `loading`? (page events from the webviews) |
 | `set_split` | `split` |
@@ -143,7 +191,7 @@ Errors come back as `{"t": "error", "op": "<the request's t>", "message": "..."}
 - `config()` → `{port, home, token}` (the token is read from `$MISO_HOME/token` on each
   call, so call it again before reconnecting).
 - `webviews_sync(tabs: [{id, url}], visible: id | null)`: create missing webviews, close
-  ones not listed, show only `visible`.
+  ones not listed, show only `visible`. The interface lists only live tabs (GPU rules).
 - `webview_action(id, op, url?)`: navigate/back/forward/reload/devtools.
 - `set_browser_bounds(x, y, w, h)`: where the content pane is.
 - Page loads and title changes are emitted to the interface as `tab-page`

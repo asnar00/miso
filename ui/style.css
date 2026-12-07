@@ -25,6 +25,14 @@ input:focus { border-color: var(--accent); }
 #popup-error { color: #e87060; font-size: 12px; margin-top: 4px; }
 #popup-error:empty { display: none; }
 #offline { margin-left: auto; color: var(--accent); font-size: 12px; }
+#notice { margin-left: auto; color: #e87060; font-size: 12px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#notice:not([hidden]) + #offline { margin-left: 8px; }
+#gpu-hold { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg);
+  color: var(--quiet); padding: 24px; text-align: center; line-height: 1.6; }
+#gpu-hold.resumable { cursor: pointer; }
+#gpu-hold.resumable:hover { color: var(--text); }
+#gpu-hold code { color: var(--accent); font: 12px Menlo, monospace; }
+.tab.paused .label { opacity: 0.5; font-style: italic; }
 .nav-btn-hidden { visibility: hidden; }
 
 .tab { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 6px; background: var(--tab); color: var(--quiet);
