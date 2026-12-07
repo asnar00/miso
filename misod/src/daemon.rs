@@ -190,6 +190,21 @@ impl Daemon {
     if host.is_some() {
       crate::remote::check_name(&name)?;
     }
+    // A bare name with no local folder: the project of that name on the fallback host
+    // (the mini, as the iTerm2 miso does), if it has one there.
+    let mut host = host;
+    if host.is_none() && spec.is_none() && !user_home().join("projects").join(&name).is_dir() {
+      let fallback = std::env::var("MISO_FALLBACK_HOST").unwrap_or_else(|_| "mini".into());
+      if !fallback.is_empty() && crate::remote::available(&self.config.home, &fallback) {
+        crate::remote::check_name(&name)?;
+        let listed = crate::remote::list(&self.config.home, &fallback, std::time::Duration::from_secs(15))?;
+        let has = listed["projects"].as_array().is_some_and(|a| a.iter().any(|p| p.as_str() == Some(name.as_str())));
+        if !has {
+          return Err(format!("no folder at ~/projects/{name}, and {fallback} has no project {name}"));
+        }
+        host = Some(fallback);
+      }
+    }
     let path = match (&host, spec) {
       (Some(_), Some(p)) => p.to_string(),
       (Some(_), None) => format!("~/projects/{name}"),

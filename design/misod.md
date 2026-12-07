@@ -80,6 +80,9 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
 ```
 
 - `host`: null for local; for a remote project, a host name (see "Remote projects").
+  Adding a project by bare name with no `~/projects/<name>` here uses the mini's project of
+  that name if it has one, as the iTerm2 miso does (`MISO_FALLBACK_HOST`, default `mini`;
+  empty turns it off).
 - `command`: typed into a new local terminal once it starts (null: just the shell; a
   remote project's runs on the host). A new project gets `claude` unless `project_add`
   gives one (`""`: none). Changing it (`project_set`) takes effect the next time the

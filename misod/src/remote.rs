@@ -416,6 +416,12 @@ pub fn show(d: &Arc<Daemon>, project: &str, r: &ShowRequest) -> Result<String, S
 /// The projects on a host: `{host, projects, chats}`, where chats are the projects
 /// with a live dtach session. Runs the host's list command (hosts.json `list`, the mini
 /// script for `mini`, else `ssh -o BatchMode=yes`), giving up after `timeout`.
+/// Whether projects on `host` can be listed without asking anything: a hosts.json
+/// entry, or the mini script for "mini".
+pub fn available(home: &Path, host: &str) -> bool {
+  hosts_file(home, host, "list").is_some() || (host == "mini" && mini_script().is_file())
+}
+
 pub fn list(home: &Path, host: &str, timeout: Duration) -> Result<Value, String> {
   let shell = if let Some(c) = hosts_file(home, host, "list") {
     c
