@@ -37,8 +37,10 @@ singleton).
 The misod the app starts is detached: its own session, and forked twice so it is not
 the app's child (`cargo tauri dev` kills the app's whole process tree by parent pid
 when it rebuilds). Its stderr goes to `$MISO_HOME/misod.log`. The app finds the binary
-next to its own executable, then in the workspace's `target/{debug,release}`, then on
-PATH; `cargo tauri dev` builds it first (`beforeDevCommand`).
+next to its own executable (in a bundle, `miso.app/Contents/MacOS/misod`), then in the
+workspace's `target/{debug,release}`, then on PATH. `cargo tauri dev` / `cargo tauri build`
+build it first (`beforeDevCommand` / `beforeBuildCommand`); `src-tauri/build.rs` copies it
+to `src-tauri/binaries/misod-<target triple>`, which `bundle.externalBin` ships in the app.
 
 Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/state.json`,
 `MISO_API=http://127.0.0.1:$MISO_PORT`, `TERM=xterm-256color`, `COLORTERM=truecolor`.
@@ -51,6 +53,7 @@ Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/s
   "active": "mgr",
   "split": 0.45,
   "window": { "x": 100, "y": 50, "w": 1400, "h": 900 },
+  "ui": { "font_size": 13 },
   "next_id": 7,
   "projects": [
     {
@@ -70,6 +73,8 @@ Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/s
 - `host`: null for local; an ssh destination for a remote project (step 7).
 - `command`: typed into a new terminal once it starts (null: just the shell).
 - `heavy`: GPU-heavy (step 5). `status`: `working` | `waiting` | `idle` | `unknown` (step 4).
+- `ui`: the interface's settings, set with `set_ui`. `font_size`: the terminals' text
+  size (default 13; ⌘+/⌘-/⌘0). misod stores the object without looking inside it.
 - Unknown fields are preserved (`#[serde(flatten)] extra`), so a newer piece can add
   fields without an older one dropping them.
 
@@ -135,6 +140,7 @@ interface → misod:
 | `tab_update` | `id`, `url`?, `title`?, `loading`? (page events from the webviews) |
 | `set_split` | `split` |
 | `set_window` | `window` |
+| `set_ui` | `ui`: an object merged into the state's `ui` (a `null` value removes that key) |
 
 Errors come back as `{"t": "error", "op": "<the request's t>", "message": "..."}`.
 
@@ -146,9 +152,28 @@ Errors come back as `{"t": "error", "op": "<the request's t>", "message": "..."}
   ones not listed, show only `visible`.
 - `webview_action(id, op, url?)`: navigate/back/forward/reload/devtools.
 - `set_browser_bounds(x, y, w, h)`: where the content pane is.
+- `focus_view(id | null)`: give the keyboard to that tab's page, or (null) to the interface.
 - Page loads and title changes are emitted to the interface as `tab-page`
   `{id, url?, title?, loading?}`; the interface forwards them to misod as `tab_update`.
   Window moves and resizes are emitted as `window-frame` and forwarded as `set_window`.
+- A page asking for a new window (`target=_blank`, `window.open`) is refused, and
+  `tab-new-window` `{id, url}` is emitted; the interface opens `url` as a new tab
+  (`tab_new`) in the project that owns tab `id`. The new page has no `window.opener`.
+- Downloads go to ~/Downloads without a dialog (`name (1).ext` if the name is taken);
+  `download` `{id, name, state: started|done|failed, path?}` is emitted for the
+  interface's one-line note.
+- Permission requests (camera, microphone, notifications, clipboard, location, …) are
+  allowed for pages on this machine (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) and
+  denied silently elsewhere; Chromium remembers the answer per origin. Request types
+  Tauri doesn't name (storage access, FedCM, local network access, …) get Chromium's
+  default, so sign-in flows keep working. (`src-tauri/src/pages.rs`.)
+- Keyboard shortcuts (⌘ on macOS, Ctrl elsewhere): ⌘1–⌘9 project, ⌘⇧[ / ⌘⇧] previous/next
+  project, ⌃Tab / ⌃⇧Tab next/previous content tab, ⌘W close the content tab, ⌘T new
+  tab, ⌘L location, ⌘[ / ⌘] back/forward, ⌘R reload, ⌥⌘I devtools, ⌘+ / ⌘- / ⌘0
+  terminal text size, ⌘F find in the terminal. On macOS they are menu-bar items
+  (`src-tauri/src/menu.rs`), so they work whichever webview has the keyboard; each
+  emits `shortcut` (the action's name) to the interface. Elsewhere there is no menu
+  bar and the interface takes them from its own keydown events (`ui/keys.js`).
 
 ## Rules for anyone working on miso
 
