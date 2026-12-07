@@ -10,7 +10,7 @@
 <g filter="url(#cut)">
   <rect x="136" y="136" width="752" height="752" rx="156" fill="none" stroke="#000" stroke-width="10"/>
   <path d="M 200 440 C 200 690, 352 772, 512 772 C 672 772, 824 690, 824 440 Z" fill="#000"/>
-  <g clip-path="url(#body)"><path d="M 227 470 A 285 126 0 0 0 797 470" stroke="#f4f1ea" stroke-width="8.7" fill="none" stroke-linecap="round"/><path d="M 229 500 A 283 125 0 0 0 795 500" stroke="#f4f1ea" stroke-width="7.9" fill="none" stroke-linecap="round"/><path d="M 234 530 A 278 123 0 0 0 790 530" stroke="#f4f1ea" stroke-width="7.1" fill="none" stroke-linecap="round"/><path d="M 240 560 A 272 120 0 0 0 784 560" stroke="#f4f1ea" stroke-width="6.3" fill="none" stroke-linecap="round"/><path d="M 249 590 A 263 116 0 0 0 775 590" stroke="#f4f1ea" stroke-width="5.5" fill="none" stroke-linecap="round"/><path d="M 262 620 A 250 110 0 0 0 762 620" stroke="#f4f1ea" stroke-width="4.7" fill="none" stroke-linecap="round"/></g>
+  <g clip-path="url(#body)"><path d="M 256 564 A 276 122 0 0 0 768 564" stroke="#f4f1ea" stroke-width="18" fill="none" stroke-linecap="round"/><path d="M 268 621 A 263 115 0 0 0 756 621" stroke="#f4f1ea" stroke-width="16" fill="none" stroke-linecap="round"/><path d="M 292 675 A 238 104 0 0 0 732 675" stroke="#f4f1ea" stroke-width="14" fill="none" stroke-linecap="round"/></g>
   <ellipse cx="512" cy="440" rx="318" ry="146" fill="#000"/>
   <ellipse cx="512" cy="446" rx="276" ry="110" fill="#f4f1ea"/>
   
