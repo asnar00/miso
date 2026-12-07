@@ -9,6 +9,7 @@
 
 mod daemon;
 mod gpu;
+mod prompt;
 mod remote;
 mod server;
 mod state;

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""install: add miso's status hook (hooks/miso-status) to Claude Code's settings.
+
+  hooks/install [SETTINGS]              # add (or update) miso's entries
+  hooks/install --uninstall [SETTINGS]  # remove them
+
+SETTINGS defaults to $CLAUDE_SETTINGS, else ~/.claude/settings.json. Idempotent:
+entries whose command runs a miso-status script are replaced, everything else in
+the file is kept as it is. The old file is kept as SETTINGS.bak.
+
+The hook does nothing outside a miso terminal (no MISO_API/MISO_PROJECT), so it's
+safe to install globally. Run this from where miso lives (the command points at
+the miso-status next to this script).
+"""
+
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+
+EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+          "PreCompact", "PermissionRequest", "Elicitation", "Notification", "Stop", "StopFailure",
+          "SessionEnd"]
+SCRIPT = Path(__file__).resolve().parent / "miso-status"
+
+
+def ours(group):
+    return any("miso-status" in str(h.get("command", "")) for h in group.get("hooks", []))
+
+
+def main():
+    args = sys.argv[1:]
+    uninstall = "--uninstall" in args
+    args = [a for a in args if a != "--uninstall"]
+    if any(a.startswith("-") for a in args) or len(args) > 1:
+        sys.exit(__doc__)
+    path = Path(args[0] if args else os.environ.get("CLAUDE_SETTINGS") or Path.home() / ".claude/settings.json").expanduser()
+    text = path.read_text() if path.exists() else ""
+    settings = json.loads(text) if text.strip() else {}
+    hooks = settings.setdefault("hooks", {})
+    for event in list(hooks):
+        groups = [g for g in hooks[event] if not ours(g)]
+        if groups:
+            hooks[event] = groups
+        else:
+            del hooks[event]
+    if not uninstall:
+        for event in EVENTS:
+            hooks.setdefault(event, []).append({
+                "hooks": [{"type": "command", "command": f"{shlex.quote(str(SCRIPT))} {event}", "timeout": 5}],
+            })
+    if not hooks:
+        del settings["hooks"]
+    new = json.dumps(settings, indent=2) + "\n"
+    if new == text:
+        print(f"{path}: already {'without' if uninstall else 'with'} miso's hooks")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        (path.parent / (path.name + ".bak")).write_text(text)
+    tmp = path.parent / (path.name + ".tmp")
+    tmp.write_text(new)
+    os.replace(tmp, path)
+    print(f"{path}: miso's hooks {'removed' if uninstall else 'installed'} ({SCRIPT})")
+
+
+if __name__ == "__main__":
+    main()

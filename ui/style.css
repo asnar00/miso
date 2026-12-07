@@ -24,6 +24,8 @@ input:focus { border-color: var(--accent); }
 #popup input { width: 280px; }
 #popup-error { color: #e87060; font-size: 12px; margin-top: 4px; }
 #popup-error:empty { display: none; }
+#popup-label { color: var(--quiet); font-size: 12px; margin: 0 0 4px 2px; }
+#popup-label:empty { display: none; }
 #offline { margin-left: auto; color: var(--accent); font-size: 12px; }
 #notice { margin-left: auto; color: #e87060; font-size: 12px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice:not([hidden]) + #offline { margin-left: 8px; }
@@ -44,6 +46,14 @@ input:focus { border-color: var(--accent); }
 .tab .x:hover { opacity: 1; }
 .tab.dragging { opacity: 0.4; }
 .tab .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
+/* agent status on project tabs: working pulses quietly, waiting is a solid accent dot,
+   and a waiting project out of view is tinted (flashing briefly when it starts) */
+.tab .dot.working { background: var(--quiet); animation: pulse 1.6s ease-in-out infinite; }
+.tab .dot.waiting { width: 8px; height: 8px; border-radius: 4px; box-shadow: 0 0 0 2px rgba(232,176,64,.25); }
+.tab.waiting { background: #3a3220; color: var(--text); }
+.tab.flash { animation: flash 1s ease-in-out 3; }
+@keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
+@keyframes flash { 0%, 100% { background: #3a3220; } 50% { background: #6a5424; } }
 
 #main { position: absolute; top: 36px; bottom: 0; left: 0; right: 0; display: flex; }
 #left { position: relative; background: #000; min-width: 120px; }

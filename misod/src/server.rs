@@ -132,6 +132,9 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
       Ok(ok)
     }
     "/project_set" => {
+      if !["command", "heavy", "host"].iter().any(|k| q.contains_key(*k)) {
+        return Err("nothing to set (command=, heavy=, host=)".into());
+      }
       let heavy = match q.get("heavy").map(String::as_str) {
         None => None,
         Some("true" | "1" | "yes") => Some(true),
@@ -139,7 +142,8 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
         Some(h) => return Err(format!("heavy must be true or false, not {h:?}")),
       };
       let o = |k: &str| q.get(k).map(String::as_str);
-      d.project_set(need("name")?, heavy, o("command"), o("host"))?;
+      // name: the given project, else the selected one
+      d.project_set(&q.get("name").cloned().map_or_else(project, Ok)?, heavy, o("command"), o("host"))?;
       Ok(ok)
     }
     "/project" => {
@@ -251,11 +255,26 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
       Ok(None)
     }
     "project_add" => d.project_add(s("name")?, opt("path"), opt("host"), opt("command")).map(|_| None),
+    "project_set" => {
+      if !["command", "heavy", "host"].iter().any(|k| m.get(*k).is_some()) {
+        return Err("nothing to set (command, heavy, host)".into());
+      }
+      // command and host: a string, or null/"" to clear (no command: just the shell)
+      let text = |k: &str| -> Result<Option<&str>, String> {
+        match m.get(k) {
+          None => Ok(None),
+          Some(Value::Null) => Ok(Some("")),
+          Some(v) => v.as_str().map(Some).ok_or(format!("{k} must be a string or null")),
+        }
+      };
+      let heavy = match m.get("heavy") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or("heavy must be true or false")?),
+      };
+      d.project_set(s("name")?, heavy, text("command")?, text("host")?).map(|_| None)
+    }
     "project_select" => d.project_select(s("name")?).map(|_| None),
     "project_close" => d.project_close(s("name")?).map(|_| None),
-    "project_set" => d
-      .project_set(s("name")?, m.get("heavy").and_then(Value::as_bool), opt("command"), opt("host"))
-      .map(|_| None),
     "tab_resume" => d.tab_resume(n("id")?).map(|_| None),
     "project_move" => d.project_move(s("name")?, n("to")? as usize).map(|_| None),
     "tab_new" => d.tab_open(s("project")?, s("url")?).map(|_| None),

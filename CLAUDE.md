@@ -27,6 +27,10 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
   isn't answering, owns one Chromium webview per browser tab over the interface's
   `#browser` area, and reports page events and the window frame to the interface.
   `src/main.rs`: entry point; `#[cef_entry_point]` routes CEF's helper processes.
+- `misod/src/prompt.rs`: one-shot restart prompts (`$MISO_HOME/prompts/<project>`).
+- `hooks/`: `miso-status`, the Claude Code hook that reports an agent's status to misod,
+  and `install` (adds it to `~/.claude/settings.json`; test with a copy:
+  `hooks/install /tmp/copy.json`).
 - `ui/`: the interface, plain HTML/JS (no build step); talks to misod over the
   WebSocket and reconnects if misod restarts. xterm.js vendored in `ui/vendor/`.
 
@@ -37,7 +41,7 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
   `split`, `window`, `gpu` (`holder`, `tainted`, ...).
 - HTTP API on 127.0.0.1:$MISO_PORT (default 8720): `/state`, `/tabs`, `/open`, `/navigate`,
   `/select`, `/close`, `/reload`, `/project`, `/project_set`, `/status`, `/resume`, `/gpu`,
-  `/health` (see design/misod.md).
+  `/remote`, `/health` (see design/misod.md).
 - GPU rules (`misod/src/gpu.rs`, ported from mgr's miso): projects are GPU-heavy unless
   in mgr's `keep_live`; one heavy project holds the GPU and the others' tabs are
   `paused`; a GPU taint (`miso gpu --json`) pauses all heavy tabs and refuses loads; the
