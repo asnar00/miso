@@ -19,8 +19,10 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
 - `misod/`: the session daemon. No Tauri, no CEF; tokio + axum, portable-pty.
   `src/state.rs` (state.json, atomic writes, unknown fields kept), `src/daemon.rs`
   (projects, tabs, terminals and their 512 KB scrollback, the event broadcast),
-  `src/server.rs` (HTTP API and `/ws`), `src/main.rs`. `tests/daemon.rs` runs the binary
-  on a scratch home and free port (`cargo test -p misod`).
+  `src/server.rs` (HTTP API and `/ws`), `src/remote.rs` (remote projects: the connect
+  command and `misod connect`'s reconnect loop, `show` escapes in terminal output, host
+  listing), `src/main.rs`. `tests/daemon.rs` and `tests/remote.rs` run the binary on a
+  scratch home and free port (`cargo test -p misod`; remote tests fake ssh).
 - `src-tauri/`: the window, a thin client. `src/lib.rs` starts misod (detached) if it
   isn't answering, owns one Chromium webview per browser tab over the interface's
   `#browser` area, and reports page events and the window frame to the interface.

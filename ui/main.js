@@ -367,7 +367,7 @@ function newTab() {
 $("add-tab").addEventListener("click", newTab);
 for (const op of ["back", "reload"]) $(op).addEventListener("click", () => tabAction(op));
 
-// "+" opens a small popup: a project name (~/projects/<name>) or a path.
+// "+" opens a small popup: a project name (~/projects/<name>), a path, or host:name.
 function closePopup() {
   if ($("popup").hidden) return;
   $("popup").hidden = true;
@@ -389,12 +389,16 @@ $("project-spec").addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
   const spec = $("project-spec").value.trim();
   if (!spec) return;
-  const isPath = spec.includes("/") || spec.startsWith("~");
-  const name = isPath ? spec.replace(/\/+$/, "").split("/").pop() : spec;
+  // "host:name" or "host:path" is a remote project (e.g. "mini:unseen", "me@box:~/src/x")
+  const remote = /^[A-Za-z]:[\\/]/.test(spec) ? null : /^([\w.@-]+):(.+)$/.exec(spec); // not C:\ paths
+  const host = remote ? remote[1] : null;
+  const rest = remote ? remote[2] : spec;
+  const isPath = rest.includes("/") || rest.startsWith("~");
+  const name = isPath ? rest.replace(/\/+$/, "").split("/").pop() : rest;
   $("popup-error").textContent = "";
   if (!ws) return ($("popup-error").textContent = "misod isn't answering");
   pendingProject = name;
-  send({ t: "project_add", name, path: isPath ? spec : null });
+  send({ t: "project_add", name, path: isPath ? rest : null, host });
 });
 
 window.addEventListener("keydown", (e) => {

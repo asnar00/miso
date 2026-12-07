@@ -54,6 +54,22 @@ async fn http(
   if !allowed(&d, &headers, &q) {
     return forbidden(&headers);
   }
+  if uri.path() == "/remote" {
+    // runs ssh: off the async workers
+    let Some(host) = q.get("host").cloned() else {
+      return (StatusCode::BAD_REQUEST, Json(json!({ "error": "host needed" }))).into_response();
+    };
+    let home = d.config.home.clone();
+    let r = tokio::task::spawn_blocking(move || {
+      crate::remote::list(&home, &host, std::time::Duration::from_secs(15))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    return match r {
+      Ok(v) => Json(v).into_response(),
+      Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+  }
   match api(&d, uri.path(), &q) {
     Ok(v) => Json(v).into_response(),
     Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),

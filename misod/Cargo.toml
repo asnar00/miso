@@ -15,5 +15,8 @@ base64 = "0.22"
 url = "2"
 dirs = "6"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio-tungstenite = "0.29"

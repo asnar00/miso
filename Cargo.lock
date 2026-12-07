@@ -2485,6 +2485,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
  "futures-util",
+ "libc",
  "portable-pty",
  "serde",
  "serde_json",

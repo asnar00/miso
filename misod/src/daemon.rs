@@ -156,6 +156,9 @@ impl Daemon {
     let host = host.map(str::trim).filter(|h| !h.is_empty()).map(String::from);
     let command = command.map(str::trim).filter(|c| !c.is_empty()).map(String::from);
     let spec = path.map(str::trim).filter(|p| !p.is_empty());
+    if host.is_some() {
+      crate::remote::check_name(&name)?;
+    }
     let path = match (&host, spec) {
       (Some(_), Some(p)) => p.to_string(),
       (Some(_), None) => format!("~/projects/{name}"),
@@ -361,7 +364,11 @@ impl Daemon {
     let project = self.state.lock().unwrap().project(name)?.clone();
     let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
     let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
-    let mut cmd = CommandBuilder::new_default_prog();
+    // a remote project's terminal is its connect command (remote.rs)
+    let mut cmd = match &project.host {
+      Some(_) => crate::remote::command(&self.config.home, &project)?,
+      None => CommandBuilder::new_default_prog(),
+    };
     let cwd = PathBuf::from(&project.path);
     cmd.cwd(if project.host.is_none() && cwd.is_dir() { cwd } else { user_home() });
     cmd.env("TERM", "xterm-256color");
@@ -373,7 +380,7 @@ impl Daemon {
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    if let Some(c) = &project.command {
+    if let (None, Some(c)) = (&project.host, &project.command) {
       let _ = writer.write_all(format!("{c}\r").as_bytes());
     }
     let generation = {
@@ -396,11 +403,18 @@ impl Daemon {
     let (d, name): (Arc<Daemon>, Arc<str>) = (self.clone(), name.into());
     std::thread::spawn(move || {
       let mut buf = vec![0u8; 16384];
+      let mut shows = crate::remote::ShowScanner::default();
       loop {
         let n = match reader.read(&mut buf) {
           Ok(0) | Err(_) => break,
           Ok(n) => n,
         };
+        for r in shows.feed(&buf[..n]) {
+          match crate::remote::show(&d, &name, &r) {
+            Ok(what) => eprintln!("misod: show from {name}'s terminal: {} in {what}", r.url),
+            Err(e) => eprintln!("misod: show from {name}'s terminal: {e}"),
+          }
+        }
         let mut sbs = d.scrollback.lock().unwrap();
         let Some(sb) = sbs.get_mut(&*name) else { break }; // project closed
         sb.buf.extend_from_slice(&buf[..n]);
