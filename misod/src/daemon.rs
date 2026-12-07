@@ -235,6 +235,26 @@ impl Daemon {
     })
   }
 
+  /// Merge `patch` into the state's `ui` object (the interface's settings, e.g.
+  /// `font_size`): a null value removes that key; keys not in `patch` are kept.
+  pub fn set_ui(&self, patch: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    self.update(|st| {
+      let ui = st.extra.entry("ui").or_insert_with(|| serde_json::Value::Object(Default::default()));
+      if !ui.is_object() {
+        *ui = serde_json::Value::Object(Default::default());
+      }
+      let ui = ui.as_object_mut().unwrap();
+      for (k, v) in patch {
+        if v.is_null() {
+          ui.remove(k);
+        } else {
+          ui.insert(k.clone(), v.clone());
+        }
+      }
+      Ok(())
+    })
+  }
+
   pub fn set_window(&self, f: Frame) -> Result<(), String> {
     self.update(|st| {
       if st.window != Some(f) {

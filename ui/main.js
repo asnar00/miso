@@ -140,7 +140,7 @@ function ensureTerm(name) {
   $("left").appendChild(el);
   const term = new Terminal({
     fontFamily: 'Menlo, "SF Mono", Consolas, "DejaVu Sans Mono", monospace',
-    fontSize: 13,
+    fontSize: fontSize(), // termx.js
     scrollback: 10000,
     cursorBlink: true,
     macOptionIsMeta: true,
@@ -151,6 +151,7 @@ function ensureTerm(name) {
   term.open(el);
   const t = { term, fit, el, ready: false };
   terms[name] = t;
+  termExtras(name, t); // termx.js: links, find, copy/paste
   term.onData((data) => {
     if (t.ready) send({ t: "pty_write", project: name, data });
   });
@@ -328,6 +329,7 @@ function render() {
   showTerm();
   syncViews();
   reportBounds();
+  afterRender(); // termx.js: font size, find bar, focus
 }
 
 // ------------------------------------------------------------------ controls
@@ -344,8 +346,8 @@ const tabAction = (op) => {
 $("url").addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     newTabMode = false;
-    $("url").blur();
     renderTabs();
+    focusTerm();
   }
   if (e.key !== "Enter" || !$("url").value.trim()) return;
   const p = current();
@@ -355,7 +357,7 @@ $("url").addEventListener("keydown", (e) => {
   if (t && !newTabMode) send({ t: "tab_action", id: t.id, op: "navigate", url });
   else send({ t: "tab_new", project: p.name, url });
   newTabMode = false;
-  $("url").blur();
+  focusTerm();
 });
 $("url").addEventListener("focus", () => $("url").select());
 
@@ -373,6 +375,7 @@ function closePopup() {
   $("popup").hidden = true;
   pendingProject = null;
   syncViews();
+  focusTerm();
 }
 $("add-project").addEventListener("click", () => {
   if (!$("popup").hidden) return closePopup();
@@ -397,16 +400,7 @@ $("project-spec").addEventListener("keydown", (e) => {
   send({ t: "project_add", name, path: isPath ? spec : null });
 });
 
-window.addEventListener("keydown", (e) => {
-  const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.key === "t") { e.preventDefault(); newTab(); }
-  if (mod && e.key === "l") { e.preventDefault(); newTabMode = false; $("url").focus(); }
-  const act = (op) => { e.preventDefault(); tabAction(op); };
-  if (mod && e.key === "[") act("back");
-  if (mod && e.key === "]") act("forward");
-  if (mod && e.key === "r") act("reload");
-  if (mod && e.altKey && (e.key === "i" || e.code === "KeyI")) act("devtools");
-});
+// keyboard shortcuts: keys.js
 
 // ------------------------------------------------------------------ start
 
