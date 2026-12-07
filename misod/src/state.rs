@@ -17,6 +17,13 @@ pub struct Tab {
   pub title: String,
   #[serde(default)]
   pub loading: bool,
+  /// Another heavy project holds the GPU, or the GPU is tainted: no page (derived, see
+  /// gpu::enforce).
+  #[serde(default)]
+  pub paused: bool,
+  /// Held since boot: no page until its agent loads one or Ash resumes it.
+  #[serde(default)]
+  pub held: bool,
   #[serde(flatten)]
   pub extra: Map<String, Value>,
 }
@@ -70,6 +77,9 @@ pub struct State {
   pub next_id: u64,
   #[serde(default)]
   pub projects: Vec<Project>,
+  /// The GPU rules' state (see gpu.rs); absent in a state from before them.
+  #[serde(default)]
+  pub gpu: Option<crate::gpu::Gpu>,
   #[serde(flatten)]
   pub extra: Map<String, Value>,
 }
@@ -93,6 +103,7 @@ impl Default for State {
       window: None,
       next_id: 1,
       projects: vec![],
+      gpu: None,
       extra: Map::new(),
     }
   }
@@ -120,6 +131,10 @@ impl State {
   }
   pub fn project_mut(&mut self, name: &str) -> Result<&mut Project, String> {
     self.projects.iter_mut().find(|p| p.name == name).ok_or(format!("no project {name:?}"))
+  }
+  /// The name of the project a tab is in.
+  pub fn project_of(&self, id: u64) -> Result<String, String> {
+    self.projects.iter().find(|p| p.tabs.iter().any(|t| t.id == id)).map(|p| p.name.clone()).ok_or(format!("no tab {id}"))
   }
   pub fn tab_mut(&mut self, id: u64) -> Option<&mut Tab> {
     self.projects.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|t| t.id == id)

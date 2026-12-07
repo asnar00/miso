@@ -30,6 +30,9 @@ fn start(home: &Path, port: u16) -> Misod {
   let child = Command::new(env!("CARGO_BIN_EXE_misod"))
     .env("MISO_HOME", home)
     .env("MISO_PORT", port.to_string())
+    // not this machine's GPU taint or boot holds (tests/gpu.rs covers them)
+    .env("MISO_GPU_CMD", "")
+    .env("MISO_BOOT_TIME", "")
     .stderr(Stdio::null())
     .spawn()
     .unwrap();
