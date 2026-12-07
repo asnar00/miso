@@ -10,6 +10,48 @@ let state = null;
 const terms = {}; // project name -> { term, fit, el, ready }
 let newTabMode = false;
 
+// ------------------------------------------------------------------ punycode
+// URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
+// ASCII URL is what's stored and navigated.
+function punyDecode(label) {
+  const base = 36, tMin = 1, tMax = 26, skew = 38, damp = 700;
+  const out = [];
+  let i = 0, n = 128, bias = 72;
+  const d = label.lastIndexOf("-");
+  for (let j = 0; j < Math.max(d, 0); j++) out.push(label.charCodeAt(j));
+  for (let idx = d > 0 ? d + 1 : 0; idx < label.length; ) {
+    const oldi = i;
+    for (let w = 1, k = base; ; k += base) {
+      const c = label.charCodeAt(idx++);
+      const digit = c - 48 < 10 ? c - 22 : c - 65 < 26 ? c - 65 : c - 97 < 26 ? c - 97 : base;
+      if (digit >= base || idx > label.length) throw new Error("bad punycode");
+      i += digit * w;
+      const t = k <= bias ? tMin : k >= bias + tMax ? tMax : k - bias;
+      if (digit < t) break;
+      w *= base - t;
+    }
+    const len = out.length + 1;
+    let delta = oldi === 0 ? Math.floor((i - oldi) / damp) : (i - oldi) >> 1;
+    delta += Math.floor(delta / len);
+    let k = 0;
+    for (; delta > ((base - tMin) * tMax) >> 1; k += base) delta = Math.floor(delta / (base - tMin));
+    bias = Math.floor(k + ((base - tMin + 1) * delta) / (delta + skew));
+    n += Math.floor(i / len);
+    i %= len;
+    out.splice(i++, 0, n);
+  }
+  return String.fromCodePoint(...out);
+}
+function prettyHost(host) {
+  return host.split(".").map((l) => {
+    if (!l.toLowerCase().startsWith("xn--")) return l;
+    try { return punyDecode(l.slice(4)); } catch { return l; }
+  }).join(".");
+}
+function prettyUrl(url) {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^/?#:]+)/i, (_, scheme, host) => scheme + prettyHost(host));
+}
+
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const current = () => state && state.projects.find((p) => p.name === state.active);
 
@@ -187,8 +229,8 @@ function renderTabs() {
   for (const t of tabs) {
     list.appendChild(
       tabEl({
-        label: t.title || t.url.replace(/^https?:\/\//, ""),
-        title: t.url,
+        label: t.title || prettyUrl(t.url).replace(/^https?:\/\//, ""),
+        title: prettyUrl(t.url),
         active: t.id === p.active_tab,
         dot: t.loading,
         onSelect: () => invoke("tab_activate", { project: p.name, id: t.id }),
@@ -199,7 +241,7 @@ function renderTabs() {
   $("empty").style.display = tabs.length ? "none" : "";
   for (const b of ["back", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
   const active = tabs.find((t) => t.id === p.active_tab);
-  if (document.activeElement !== $("url")) $("url").value = active ? active.url : "";
+  if (document.activeElement !== $("url")) $("url").value = active ? prettyUrl(active.url) : "";
 }
 
 function render() {
