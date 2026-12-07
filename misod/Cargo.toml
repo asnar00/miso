@@ -1,0 +1,19 @@
+[package]
+name = "misod"
+version = "0.1.0"
+edition = "2021"
+description = "miso's session daemon: projects, tabs, terminals; HTTP API and WebSocket"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "signal", "time"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+base64 = "0.22"
+url = "2"
+dirs = "6"
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"

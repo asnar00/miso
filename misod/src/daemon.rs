@@ -1,0 +1,455 @@
+//! The daemon's core: the state, the terminals and their scrollback, and the event
+//! stream every connected interface listens to. Everything that changes state goes
+//! through here, whether it came from the HTTP API or the WebSocket.
+
+use crate::state::{Frame, Project, State, Tab, STATUSES};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::{
+  collections::HashMap,
+  io::{Read, Write},
+  path::PathBuf,
+  sync::{Arc, Mutex},
+  time::Duration,
+};
+use tokio::sync::{broadcast, Notify};
+
+pub const SCROLLBACK: usize = 512 * 1024;
+
+/// What every connected interface hears about.
+#[derive(Clone, Debug)]
+pub enum Event {
+  /// The state changed (the connection sends the current state).
+  State,
+  /// Terminal output; `end` is the project's output offset after this chunk, so a
+  /// connection can skip what its replay already covered.
+  Pty { project: Arc<str>, end: u64, data: Arc<[u8]> },
+  PtyExit { project: Arc<str> },
+  /// A webview action for the app: navigate/back/forward/reload/devtools.
+  Cmd { op: String, tab: u64, url: Option<String> },
+}
+
+struct Pty {
+  writer: Box<dyn Write + Send>,
+  master: Box<dyn MasterPty + Send>,
+  child: Box<dyn Child + Send + Sync>,
+  /// Distinguishes this terminal from a later one for the same project.
+  generation: u64,
+}
+
+/// A project's terminal output so far (the last SCROLLBACK bytes), and the total
+/// written since misod started (never reset, so offsets stay comparable).
+#[derive(Default)]
+pub struct Scrollback {
+  pub buf: Vec<u8>,
+  pub total: u64,
+}
+
+pub struct Config {
+  pub home: PathBuf,
+  pub port: u16,
+}
+
+impl Config {
+  pub fn from_env() -> Config {
+    let home = std::env::var_os("MISO_HOME")
+      .filter(|h| !h.is_empty())
+      .map(PathBuf::from)
+      .unwrap_or_else(|| user_home().join(".miso"));
+    let port = std::env::var("MISO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8720);
+    Config { home, port }
+  }
+  pub fn state_path(&self) -> PathBuf {
+    self.home.join("state.json")
+  }
+  pub fn api(&self) -> String {
+    format!("http://127.0.0.1:{}", self.port)
+  }
+}
+
+pub struct Daemon {
+  pub config: Config,
+  state: Mutex<State>,
+  ptys: Mutex<HashMap<String, Pty>>,
+  scrollback: Mutex<HashMap<String, Scrollback>>,
+  next_generation: Mutex<u64>,
+  pub events: broadcast::Sender<Event>,
+  dirty: Notify,
+}
+
+pub fn user_home() -> PathBuf {
+  dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
+impl Daemon {
+  pub fn new(config: Config) -> Arc<Daemon> {
+    let first_run = !config.state_path().exists();
+    let mut st = State::load(&config.state_path());
+    st.api = config.api();
+    // first run: start with miso itself, if it's there
+    if first_run && st.projects.is_empty() {
+      let path = user_home().join("projects").join("miso");
+      if path.is_dir() {
+        st.projects.push(Project::new("miso".into(), path.to_string_lossy().into(), None, None));
+        st.active = Some("miso".into());
+      }
+    }
+    if let Err(e) = st.save(&config.state_path()) {
+      eprintln!("misod: can't write {}: {e}", config.state_path().display());
+    }
+    let (events, _) = broadcast::channel(4096);
+    Arc::new(Daemon {
+      config,
+      state: Mutex::new(st),
+      ptys: Mutex::new(HashMap::new()),
+      scrollback: Mutex::new(HashMap::new()),
+      next_generation: Mutex::new(0),
+      events,
+      dirty: Notify::new(),
+    })
+  }
+
+  pub fn state(&self) -> State {
+    self.state.lock().unwrap().clone()
+  }
+
+  /// Change the state; it's saved and broadcast shortly after (changes are batched).
+  pub fn update<T>(&self, f: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {
+    let r = f(&mut self.state.lock().unwrap())?;
+    self.dirty.notify_one();
+    Ok(r)
+  }
+
+  /// Saves and broadcasts the state after changes, batching bursts.
+  pub async fn saver(self: Arc<Self>) {
+    loop {
+      self.dirty.notified().await;
+      tokio::time::sleep(Duration::from_millis(20)).await;
+      self.save();
+      let _ = self.events.send(Event::State);
+    }
+  }
+
+  pub fn save(&self) {
+    let st = self.state();
+    if let Err(e) = st.save(&self.config.state_path()) {
+      eprintln!("misod: can't write {}: {e}", self.config.state_path().display());
+    }
+  }
+
+  // ------------------------------------------------------------ projects
+
+  pub fn project_add(
+    &self,
+    name: &str,
+    path: Option<&str>,
+    host: Option<&str>,
+    command: Option<&str>,
+  ) -> Result<(), String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+      return Err("empty name".into());
+    }
+    let host = host.map(str::trim).filter(|h| !h.is_empty()).map(String::from);
+    let command = command.map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+    let spec = path.map(str::trim).filter(|p| !p.is_empty());
+    let path = match (&host, spec) {
+      (Some(_), Some(p)) => p.to_string(),
+      (Some(_), None) => format!("~/projects/{name}"),
+      (None, spec) => {
+        let path = match spec {
+          Some(p) if p == "~" || p.starts_with("~/") => user_home().join(p[1..].trim_start_matches('/')),
+          Some(p) => PathBuf::from(p),
+          None => user_home().join("projects").join(&name),
+        };
+        if !path.is_dir() {
+          return Err(format!("no folder at {}", path.display()));
+        }
+        path.to_string_lossy().into_owned()
+      }
+    };
+    self.update(|st| {
+      if st.projects.iter().any(|p| p.name == name) {
+        return Err(format!("{name} is already open"));
+      }
+      st.projects.push(Project::new(name.clone(), path, host, command));
+      st.active = Some(name.clone());
+      Ok(())
+    })
+  }
+
+  pub fn project_select(&self, name: &str) -> Result<(), String> {
+    self.update(|st| {
+      st.project(name)?;
+      st.active = Some(name.to_string());
+      Ok(())
+    })
+  }
+
+  pub fn project_close(&self, name: &str) -> Result<(), String> {
+    self.update(|st| {
+      let i = st.projects.iter().position(|p| p.name == name).ok_or(format!("no project {name:?}"))?;
+      st.projects.remove(i);
+      if st.active.as_deref() == Some(name) {
+        st.active = st.projects.get(i.min(st.projects.len().saturating_sub(1))).map(|p| p.name.clone());
+      }
+      Ok(())
+    })?;
+    if let Some(mut p) = self.ptys.lock().unwrap().remove(name) {
+      let _ = p.child.kill();
+    }
+    self.scrollback.lock().unwrap().remove(name);
+    Ok(())
+  }
+
+  pub fn project_move(&self, name: &str, to: usize) -> Result<(), String> {
+    self.update(|st| {
+      let i = st.projects.iter().position(|p| p.name == name).ok_or(format!("no project {name:?}"))?;
+      let p = st.projects.remove(i);
+      let to = to.min(st.projects.len());
+      st.projects.insert(to, p);
+      Ok(())
+    })
+  }
+
+  pub fn set_status(&self, project: &str, status: &str) -> Result<(), String> {
+    if !STATUSES.contains(&status) {
+      return Err(format!("status must be one of {}", STATUSES.join(", ")));
+    }
+    self.update(|st| {
+      st.project_mut(project)?.status = status.to_string();
+      Ok(())
+    })
+  }
+
+  pub fn set_split(&self, split: f64) -> Result<(), String> {
+    if !split.is_finite() {
+      return Err("bad split".into());
+    }
+    self.update(|st| {
+      st.split = split.clamp(0.1, 0.9);
+      Ok(())
+    })
+  }
+
+  pub fn set_window(&self, f: Frame) -> Result<(), String> {
+    self.update(|st| {
+      if st.window != Some(f) {
+        st.window = Some(f);
+      }
+      Ok(())
+    })
+  }
+
+  // ------------------------------------------------------------ tabs
+
+  pub fn tab_open(&self, project: &str, url: &str) -> Result<Tab, String> {
+    let url = normalize_url(url)?;
+    self.update(|st| {
+      st.project(project)?;
+      let id = st.next_id;
+      st.next_id += 1;
+      let tab = Tab { id, url, title: String::new(), loading: true, extra: Default::default() };
+      let p = st.project_mut(project)?;
+      p.tabs.push(tab.clone());
+      p.active_tab = Some(id);
+      Ok(tab)
+    })
+  }
+
+  pub fn tab_select(&self, project: &str, id: u64) -> Result<(), String> {
+    self.update(|st| {
+      let p = st.project_mut(project)?;
+      if !p.tabs.iter().any(|t| t.id == id) {
+        return Err(format!("no tab {id} in {project}"));
+      }
+      p.active_tab = Some(id);
+      Ok(())
+    })
+  }
+
+  pub fn tab_close(&self, project: &str, id: u64) -> Result<(), String> {
+    self.update(|st| {
+      let p = st.project_mut(project)?;
+      let i = p.tabs.iter().position(|t| t.id == id).ok_or(format!("no tab {id} in {project}"))?;
+      p.tabs.remove(i);
+      if p.active_tab == Some(id) {
+        p.active_tab = p.tabs.get(i.min(p.tabs.len().saturating_sub(1))).map(|t| t.id);
+      }
+      Ok(())
+    })
+  }
+
+  /// Page events reported by the app's webviews.
+  pub fn tab_update(&self, id: u64, url: Option<String>, title: Option<String>, loading: Option<bool>) -> Result<(), String> {
+    self.update(|st| {
+      let t = st.tab_mut(id).ok_or(format!("no tab {id}"))?;
+      if let Some(u) = url {
+        t.url = u;
+      }
+      if let Some(x) = title {
+        t.title = x;
+      }
+      if let Some(l) = loading {
+        t.loading = l;
+      }
+      Ok(())
+    })
+  }
+
+  /// A webview action, carried out by the app (broadcast as `cmd`). Navigating also
+  /// records the new url, so a window that starts later opens the tab there.
+  pub fn tab_action(&self, id: u64, op: &str, url: Option<&str>) -> Result<(), String> {
+    let url = match op {
+      "navigate" => {
+        let u = normalize_url(url.ok_or("url needed")?)?;
+        self.update(|st| {
+          let t = st.tab_mut(id).ok_or(format!("no tab {id}"))?;
+          t.url = u.clone();
+          t.loading = true;
+          Ok(())
+        })?;
+        Some(u)
+      }
+      "back" | "forward" | "reload" | "devtools" => {
+        if self.state.lock().unwrap().tab_mut(id).is_none() {
+          return Err(format!("no tab {id}"));
+        }
+        None
+      }
+      _ => return Err(format!("unknown op {op:?}")),
+    };
+    let _ = self.events.send(Event::Cmd { op: op.to_string(), tab: id, url });
+    Ok(())
+  }
+
+  // ------------------------------------------------------------ terminals
+
+  /// Start the project's terminal unless it's running; returns the scrollback so far
+  /// and the output offset it ends at. Holding the scrollback lock while reading means
+  /// no output is lost or repeated between the replay and the `pty` events after it.
+  pub fn pty_open(self: &Arc<Self>, project: &str, cols: u16, rows: u16) -> Result<(Vec<u8>, u64), String> {
+    let running = self.ptys.lock().unwrap().contains_key(project);
+    if !running {
+      self.pty_start(project, cols, rows)?;
+    } else {
+      self.pty_resize(project, cols, rows);
+    }
+    let sb = self.scrollback.lock().unwrap();
+    Ok(sb.get(project).map(|s| (s.buf.clone(), s.total)).unwrap_or_default())
+  }
+
+  pub fn pty_write(&self, project: &str, data: &[u8]) -> Result<(), String> {
+    let mut ptys = self.ptys.lock().unwrap();
+    let p = ptys.get_mut(project).ok_or("terminal not running")?;
+    p.writer.write_all(data).and_then(|_| p.writer.flush()).map_err(|e| e.to_string())
+  }
+
+  pub fn pty_resize(&self, project: &str, cols: u16, rows: u16) {
+    if cols == 0 || rows == 0 {
+      return;
+    }
+    if let Some(p) = self.ptys.lock().unwrap().get(project) {
+      let _ = p.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+    }
+  }
+
+  fn pty_start(self: &Arc<Self>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let project = self.state.lock().unwrap().project(name)?.clone();
+    let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
+    let mut cmd = CommandBuilder::new_default_prog();
+    let cwd = PathBuf::from(&project.path);
+    cmd.cwd(if project.host.is_none() && cwd.is_dir() { cwd } else { user_home() });
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("MISO_PROJECT", &project.name);
+    cmd.env("MISO_STATE", self.config.state_path());
+    cmd.env("MISO_API", self.config.api());
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    if let Some(c) = &project.command {
+      let _ = writer.write_all(format!("{c}\r").as_bytes());
+    }
+    let generation = {
+      let mut g = self.next_generation.lock().unwrap();
+      *g += 1;
+      *g
+    };
+    {
+      // A fresh terminal starts with an empty scrollback (the offset carries on).
+      let mut sb = self.scrollback.lock().unwrap();
+      sb.entry(name.to_string()).or_default().buf.clear();
+    }
+    self
+      .ptys
+      .lock()
+      .unwrap()
+      .insert(name.to_string(), Pty { writer, master: pair.master, child, generation });
+    eprintln!("misod: terminal started for {name} (pid {:?})", self.pid_of(name));
+
+    let (d, name): (Arc<Daemon>, Arc<str>) = (self.clone(), name.into());
+    std::thread::spawn(move || {
+      let mut buf = vec![0u8; 16384];
+      loop {
+        let n = match reader.read(&mut buf) {
+          Ok(0) | Err(_) => break,
+          Ok(n) => n,
+        };
+        let mut sbs = d.scrollback.lock().unwrap();
+        let Some(sb) = sbs.get_mut(&*name) else { break }; // project closed
+        sb.buf.extend_from_slice(&buf[..n]);
+        if sb.buf.len() > SCROLLBACK {
+          let cut = sb.buf.len() - SCROLLBACK;
+          sb.buf.drain(..cut);
+        }
+        sb.total += n as u64;
+        // sent under the lock, so events are in offset order
+        let _ = d.events.send(Event::Pty { project: name.clone(), end: sb.total, data: buf[..n].into() });
+      }
+      let mut ptys = d.ptys.lock().unwrap();
+      if ptys.get(&*name).is_some_and(|p| p.generation == generation) {
+        if let Some(mut p) = ptys.remove(&*name) {
+          let _ = p.child.wait();
+        }
+      }
+      drop(ptys);
+      eprintln!("misod: terminal for {name} ended");
+      let _ = d.events.send(Event::PtyExit { project: name });
+    });
+    Ok(())
+  }
+
+  pub fn pid_of(&self, project: &str) -> Option<u32> {
+    self.ptys.lock().unwrap().get(project).and_then(|p| p.child.process_id())
+  }
+
+  /// End every terminal (misod is stopping).
+  pub fn shutdown(&self) {
+    for (_, mut p) in self.ptys.lock().unwrap().drain() {
+      let _ = p.child.kill();
+    }
+  }
+}
+
+/// What the user typed in a URL bar (or an agent passed) as a URL: full URLs as they
+/// are, hosts get a scheme, anything else becomes a search.
+pub fn normalize_url(url: &str) -> Result<String, String> {
+  let u = url.trim();
+  if u.is_empty() {
+    return Err("empty url".into());
+  }
+  let out = if u.contains("://") || u.starts_with("about:") || u.starts_with("data:") {
+    u.to_string()
+  } else if u.starts_with("localhost") || u.starts_with("127.") {
+    format!("http://{u}")
+  } else if u.contains('.') && !u.contains(' ') {
+    format!("https://{u}")
+  } else {
+    let q: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+    format!("https://www.google.com/search?q={q}")
+  };
+  url::Url::parse(&out).map_err(|e| format!("bad url {out:?}: {e}"))?;
+  Ok(out)
+}
