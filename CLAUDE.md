@@ -25,6 +25,10 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
   isn't answering, owns one Chromium webview per browser tab over the interface's
   `#browser` area, and reports page events and the window frame to the interface.
   `src/main.rs`: entry point; `#[cef_entry_point]` routes CEF's helper processes.
+- `misod/src/prompt.rs`: one-shot restart prompts (`$MISO_HOME/prompts/<project>`).
+- `hooks/`: `miso-status`, the Claude Code hook that reports an agent's status to misod,
+  and `install` (adds it to `~/.claude/settings.json`; test with a copy:
+  `hooks/install /tmp/copy.json`).
 - `ui/`: the interface, plain HTML/JS (no build step); talks to misod over the
   WebSocket and reconnects if misod restarts. xterm.js vendored in `ui/vendor/`.
 
@@ -33,7 +37,7 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
 - `$MISO_HOME/state.json` (default `~/.miso`): projects, each with `tabs` (`id`, `url`,
   `title`, `loading`), `active_tab`, `status`, plus `active`, `split`, `window`.
 - HTTP API on 127.0.0.1:$MISO_PORT (default 8720): `/state`, `/tabs`, `/open`, `/navigate`,
-  `/select`, `/close`, `/reload`, `/project`, `/status`, `/health` (see design/misod.md).
+  `/select`, `/close`, `/reload`, `/project`, `/project_set`, `/status`, `/health` (see design/misod.md).
 - Each terminal's environment has `MISO_PROJECT`, `MISO_STATE` and `MISO_API`, e.g.
   `curl "$MISO_API/open?project=$MISO_PROJECT&url=http://localhost:3000"`.
 

@@ -26,6 +26,7 @@ webviews with no tab are closed; the selected project's selected tab is shown.
 | --- | --- | --- |
 | `MISO_HOME` | `~/.miso` | state.json, `misod.log`, `misod.pid`, `token`; when set explicitly, also the app's Chromium profile (`cef/`) |
 | `MISO_PORT` | `8720` | misod listens on 127.0.0.1:`MISO_PORT` (HTTP API and `/ws`) |
+| `SHELL` | the user's | the shell misod starts in each terminal |
 
 Tests and parallel development use their own `MISO_HOME` and `MISO_PORT` (never the
 defaults, which belong to the copy Ash is using). The app passes both on to the misod it
@@ -41,7 +42,8 @@ next to its own executable, then in the workspace's `target/{debug,release}`, th
 PATH; `cargo tauri dev` builds it first (`beforeDevCommand`).
 
 Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/state.json`,
-`MISO_API=http://127.0.0.1:$MISO_PORT`, `TERM=xterm-256color`, `COLORTERM=truecolor`.
+`MISO_API=http://127.0.0.1:$MISO_PORT`, `TERM=xterm-256color`, `COLORTERM=truecolor`,
+and, when it starts with a restart prompt, `MISO_PROMPT` (below).
 
 ## State (`$MISO_HOME/state.json`, rewritten atomically on every change)
 
@@ -68,8 +70,13 @@ Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/s
 ```
 
 - `host`: null for local; an ssh destination for a remote project (step 7).
-- `command`: typed into a new terminal once it starts (null: just the shell).
-- `heavy`: GPU-heavy (step 5). `status`: `working` | `waiting` | `idle` | `unknown` (step 4).
+- `command`: typed into a new terminal once it starts (null: just the shell). A new
+  project gets `claude` unless `project_add` gives one (`""`: none). Changing it
+  (`project_set`) takes effect the next time the terminal starts.
+- `heavy`: GPU-heavy (step 5).
+- `status`: `working` | `waiting` | `idle` | `unknown`, reported by the agent's Claude Code
+  hook (`hooks/miso-status`, below). `unknown` when misod starts (no terminal survives
+  it) and when the project's terminal ends.
 - Unknown fields are preserved (`#[serde(flatten)] extra`), so a newer piece can add
   fields without an older one dropping them.
 
@@ -88,6 +95,7 @@ to the selected project; `tab` defaults to that project's selected tab.
 | `/close?project=P&tab=ID` | close a tab |
 | `/reload?project=P&tab=ID` | reload |
 | `/project?name=P` | select a project |
+| `/project_set?name=P&command=C` | set a project's command (`command=` empty: none); `name` defaults like `project` |
 | `/status?project=P&status=S` | set an agent status (step 4's hook calls this) |
 | `/health` | `{"ok": true, "pid": N, "version": "..."}` |
 
@@ -127,6 +135,7 @@ interface → misod:
 | `pty_write` | `project`, `data` (text) |
 | `pty_resize` | `project`, `cols`, `rows` |
 | `project_add` | `name`, `path`?, `host`?, `command`? |
+| `project_set` | `name`, `command` (string; `""` or null: none) |
 | `project_select` / `project_close` | `name` |
 | `project_move` | `name`, `to` |
 | `tab_new` | `project`, `url` |
@@ -137,6 +146,51 @@ interface → misod:
 | `set_window` | `window` |
 
 Errors come back as `{"t": "error", "op": "<the request's t>", "message": "..."}`.
+
+## Starting a terminal: the command and one-shot restart prompts
+
+misod starts the user's shell (login shell, in the project's folder) and types the
+project's `command` into it. After a restart mgr writes a one-shot prompt per project to
+`$MISO_HOME/prompts/<project>` and then touches `$MISO_HOME/prompts/ready`
+(`miso --write-prompts`, ~/projects/mgr). When misod starts a local project's terminal
+(and it has a command) it takes the prompt, as mgr's `miso/claude-start` does:
+
+- it is used only if it is non-empty, modified since the current boot (macOS
+  `kern.boottime`, Linux `/proc/stat` btime; elsewhere this check is skipped), `ready` was
+  touched since the boot (mgr finished writing them), and it is under 30 minutes old;
+- the file is deleted whether used or not, so a prompt is never replayed;
+- within 10 minutes of the boot, if `ready` hasn't been touched since it, the terminal
+  waits (up to 90 s, saying so) for mgr's boot agent before starting.
+
+The prompt goes into the terminal's environment as `MISO_PROMPT` and the typed line refers
+to it, so no quoting or line-length limits apply. For a plain `claude …` command (first
+word `claude` or `…/claude`, no shell operators, no `-c`/`--continue`/`-r`/`--resume`) it
+continues the last conversation, falling back to a new one:
+`claude --continue … "$MISO_PROMPT" || claude … "$MISO_PROMPT"`. Any other command gets
+`"$MISO_PROMPT"` appended. Remote projects (`host` set) get no restart prompt.
+
+## Agent statuses (`hooks/`)
+
+`hooks/miso-status [EVENT]` is a Claude Code command hook (POSIX sh + curl, ~20 ms; a
+no-op without `MISO_API` and `MISO_PROJECT`, and it never fails the hook). It calls
+`/status` synchronously, so statuses arrive in order:
+
+| Hook event | Status |
+| --- | --- |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact` | `working` |
+| `PermissionRequest`, `Elicitation`, `Notification` of type `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog`, `agent_needs_input` | `waiting` |
+| `Stop`, `StopFailure`, `SessionStart` | `idle` |
+| `SessionEnd` | `unknown` |
+
+Other events, and other notifications (`idle_prompt` included: a finished turn is
+`idle`, not `waiting`), change nothing. `hooks/install [SETTINGS]` adds the entries to
+Claude Code's settings (default `$CLAUDE_SETTINGS`, else `~/.claude/settings.json`),
+idempotently, keeping a `.bak`; `--uninstall` removes them.
+
+The interface shows a status on each project tab: a pulsing dot while `working`, a solid
+accent dot while `waiting`, nothing otherwise; a project out of view that is `waiting`
+has a tinted tab, flashing briefly when it starts waiting. Right-clicking a project tab
+edits its command.
 
 ## App side (Tauri commands the interface calls)
 

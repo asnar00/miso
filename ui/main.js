@@ -13,6 +13,9 @@ let state = null;
 const terms = {}; // project name -> { term, fit, el, ready }
 let newTabMode = false;
 let pendingProject = null; // name of a project being added from the popup
+let popupFor = null; // null: the popup adds a project; a name: it edits that project's command
+const lastStatus = {}; // project name -> its status in the previous state
+const flashFrom = {}; // project name -> when it went to "waiting" out of view
 
 // ------------------------------------------------------------------ punycode
 // URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
@@ -96,6 +99,7 @@ async function connect() {
 
 function onMessage(m) {
   if (m.t === "state") {
+    noteStatuses(m.state);
     state = m.state;
     if (pendingProject && state.projects.some((p) => p.name === pendingProject)) {
       pendingProject = null;
@@ -116,7 +120,7 @@ function onMessage(m) {
   } else if (m.t === "cmd") {
     invoke("webview_action", { id: m.tab, op: m.op, url: m.url ?? null }).catch(() => {});
   } else if (m.t === "error") {
-    if (m.op === "project_add" && pendingProject) {
+    if ((m.op === "project_add" && pendingProject) || (m.op === "project_set" && popupFor !== null)) {
       pendingProject = null;
       $("popup-error").textContent = m.message;
     } else console.warn("misod:", m.message);
@@ -245,13 +249,20 @@ split.addEventListener("pointercancel", endDrag);
 
 // ------------------------------------------------------------------ tabs
 
+// Animations restart when an element is rebuilt (every render); starting them at a
+// negative delay keeps them in phase across renders.
+const phase = (el, period, from = 0) => {
+  el.style.animationDelay = `${-((performance.now() - from) % period)}ms`;
+};
+
 function tabEl({ label, title, active, dot, onSelect, onClose }) {
   const el = document.createElement("div");
   el.className = "tab" + (active ? " active" : "");
   el.title = title || label;
   if (dot) {
     const d = document.createElement("span");
-    d.className = "dot";
+    d.className = "dot" + (typeof dot === "string" ? " " + dot : "");
+    if (dot === "working") phase(d, 1600);
     el.appendChild(d);
   }
   const l = document.createElement("span");
@@ -270,18 +281,44 @@ function tabEl({ label, title, active, dot, onSelect, onClose }) {
   return el;
 }
 
+// The agent's status (from its Claude Code hook): a pulsing dot while working, an
+// accent dot while waiting for Ash, nothing when idle. A project out of view that
+// starts waiting also flashes its tab briefly and stays tinted until seen.
+const FLASH_MS = 3000;
+function noteStatuses(next) {
+  for (const p of next.projects) {
+    if (p.status === "waiting" && lastStatus[p.name] !== "waiting" && lastStatus[p.name] !== undefined && p.name !== next.active)
+      flashFrom[p.name] = performance.now();
+    lastStatus[p.name] = p.status;
+  }
+}
+
 function renderProjects() {
   const box = $("projects");
   box.replaceChildren();
   state.projects.forEach((p, i) => {
+    const active = p.name === state.active;
+    const dot = p.status === "working" || p.status === "waiting" ? p.status : null;
     const el = tabEl({
       label: p.name,
-      title: p.path,
-      active: p.name === state.active,
+      title: `${p.host ? p.host + ":" : ""}${p.path}\n${p.command ? "runs: " + p.command : "no command"}` +
+        `${dot ? "\nagent: " + p.status : ""}\n(right-click to change the command)`,
+      active,
+      dot,
       onSelect: () => send({ t: "project_select", name: p.name }),
       onClose: () => {
         if (confirm(`Close ${p.name}? Its terminal will be ended.`)) send({ t: "project_close", name: p.name });
       },
+    });
+    if (p.status === "waiting" && !active) el.classList.add("waiting");
+    if (p.status !== "waiting" || active) delete flashFrom[p.name];
+    if (flashFrom[p.name] !== undefined && performance.now() - flashFrom[p.name] < FLASH_MS) {
+      el.classList.add("flash");
+      phase(el, FLASH_MS, flashFrom[p.name]);
+    }
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openPopup(el, p.name);
     });
     el.draggable = true;
     el.addEventListener("dragstart", (e) => {
@@ -367,26 +404,43 @@ function newTab() {
 $("add-tab").addEventListener("click", newTab);
 for (const op of ["back", "reload"]) $(op).addEventListener("click", () => tabAction(op));
 
-// "+" opens a small popup: a project name (~/projects/<name>) or a path.
+// "+" opens a small popup: a project name (~/projects/<name>) or a path. Right-clicking
+// a project's tab opens it for that project's command (what its terminal runs when it
+// starts; empty for just the shell).
 function closePopup() {
   if ($("popup").hidden) return;
   $("popup").hidden = true;
   pendingProject = null;
+  popupFor = null;
   syncViews();
 }
-$("add-project").addEventListener("click", () => {
-  if (!$("popup").hidden) return closePopup();
-  const r = $("add-project").getBoundingClientRect();
-  $("popup").style.left = `${Math.min(r.left, window.innerWidth - 310)}px`;
+function openPopup(anchor, project = null) {
+  const r = anchor.getBoundingClientRect();
+  $("popup").style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 310))}px`;
+  popupFor = project;
+  const p = project !== null && state.projects.find((x) => x.name === project);
+  $("popup-label").textContent = p ? `${p.name} runs (from its next start):` : "";
+  $("project-spec").placeholder = p ? "a command, e.g. claude (empty: just the shell)" : "project name, or a path";
+  $("project-spec").value = p ? p.command || "" : "";
+  $("popup-error").textContent = "";
   $("popup").hidden = false;
-  $("popup-error").textContent = $("project-spec").value = "";
   syncViews(); // hides the page, which would cover the popup
   $("project-spec").focus();
+  $("project-spec").select();
+}
+$("add-project").addEventListener("click", () => {
+  if (!$("popup").hidden && popupFor === null) return closePopup();
+  openPopup($("add-project"));
 });
 $("project-spec").addEventListener("blur", closePopup);
 $("project-spec").addEventListener("keydown", (e) => {
   if (e.key === "Escape") return closePopup();
   if (e.key !== "Enter") return;
+  if (popupFor !== null) {
+    if (!ws) return ($("popup-error").textContent = "misod isn't answering");
+    send({ t: "project_set", name: popupFor, command: $("project-spec").value.trim() });
+    return closePopup();
+  }
   const spec = $("project-spec").value.trim();
   if (!spec) return;
   const isPath = spec.includes("/") || spec.startsWith("~");
