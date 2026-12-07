@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>miso</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="top">
+    <div id="projects"></div>
+    <button id="add-project" title="Open a project">+</button>
+  </div>
+  <div id="popup" hidden>
+    <input id="project-spec" placeholder="project name, or a path" autocomplete="off" spellcheck="false">
+    <div id="popup-error"></div>
+  </div>
+  <div id="main">
+    <div id="left"></div>
+    <div id="split"></div>
+    <div id="right">
+      <div id="tabs">
+        <div id="tab-list"></div>
+        <button id="add-tab" title="New tab (⌘T)">+</button>
+      </div>
+      <div id="nav">
+        <button id="back" title="Back (⌘[)">‹</button>
+        <button id="reload" title="Reload (⌘R)">↻</button>
+        <input id="url" placeholder="URL or search" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="browser"><div id="empty"></div></div>
+    </div>
+  </div>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

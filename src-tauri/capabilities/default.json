@@ -1,0 +1,7 @@
+{
+  "identifier": "default",
+  "description": "miso's own interface (the ui webview); browser tabs get no access",
+  "windows": ["main"],
+  "webviews": ["ui"],
+  "permissions": ["core:default"]
+}

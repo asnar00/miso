@@ -1,0 +1,23 @@
+[package]
+name = "miso"
+version = "0.1.0"
+edition = "2021"
+description = "Projects in tabs: an agent's terminal on the left, Chromium tabs on the right"
+
+[lib]
+name = "miso_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "3.0.0-alpha.4", features = [] }
+
+[dependencies]
+tauri = { version = "3.0.0-alpha.6", features = [] }
+tauri-runtime-cef = { version = "3.0.0-alpha.7", features = ["unstable", "devtools"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+tiny_http = "0.12"
+dirs = "6"
+base64 = "0.22"
+url = "2"
