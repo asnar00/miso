@@ -10,31 +10,48 @@ Why Chromium: on 2026-12-06 ftr's heaviest WebGPU scene hung the GPU through Web
 
 ## Layout
 
-- `src-tauri/src/lib.rs`: everything on the Rust side. The window has one webview for the
-  interface (`ui`, the whole window) and one child webview per browser tab, positioned
-  over the interface's `#browser` area (the interface reports its rect). Terminals are
-  pseudo-terminals (portable-pty) running the user's shell in the project's folder.
-- `src-tauri/src/main.rs`: entry point; `#[cef_entry_point]` routes CEF's helper processes.
-- `ui/`: the interface, plain HTML/JS (no build step); xterm.js vendored in `ui/vendor/`.
+Two processes, so agents' terminals survive the window quitting, crashing or being rebuilt.
+The contract between them (state format, HTTP API, WebSocket protocol, app commands,
+environment) is `design/misod.md`: change it only deliberately, in the same commit.
+
+A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
+
+- `misod/`: the session daemon. No Tauri, no CEF; tokio + axum, portable-pty.
+  `src/state.rs` (state.json, atomic writes, unknown fields kept), `src/daemon.rs`
+  (projects, tabs, terminals and their 512 KB scrollback, the event broadcast),
+  `src/server.rs` (HTTP API and `/ws`), `src/main.rs`. `tests/daemon.rs` runs the binary
+  on a scratch home and free port (`cargo test -p misod`).
+- `src-tauri/`: the window, a thin client. `src/lib.rs` starts misod (detached) if it
+  isn't answering, owns one Chromium webview per browser tab over the interface's
+  `#browser` area, and reports page events and the window frame to the interface.
+  `src/main.rs`: entry point; `#[cef_entry_point]` routes CEF's helper processes.
+- `ui/`: the interface, plain HTML/JS (no build step); talks to misod over the
+  WebSocket and reconnects if misod restarts. xterm.js vendored in `ui/vendor/`.
 
 ## Agent-facing
 
-- `~/.miso/state.json`: projects, each with `tabs` (`id`, `url`, `title`, `loading`) and
-  `active_tab`, plus `active` (selected project), `split`, `window`. Rewritten on every change.
-- HTTP API on 127.0.0.1:8720: `/state`, `/tabs?project=P`, `/open?project=P&url=U`,
-  `/navigate?project=P&tab=ID&url=U` (tab defaults to the selected one), `/select`, `/close`,
-  `/project?name=P`. `project` defaults to the selected project.
+- `$MISO_HOME/state.json` (default `~/.miso`): projects, each with `tabs` (`id`, `url`,
+  `title`, `loading`), `active_tab`, `status`, plus `active`, `split`, `window`.
+- HTTP API on 127.0.0.1:$MISO_PORT (default 8720): `/state`, `/tabs`, `/open`, `/navigate`,
+  `/select`, `/close`, `/reload`, `/project`, `/status`, `/health` (see design/misod.md).
 - Each terminal's environment has `MISO_PROJECT`, `MISO_STATE` and `MISO_API`, e.g.
   `curl "$MISO_API/open?project=$MISO_PROJECT&url=http://localhost:3000"`.
 
-## Building
+## Building and testing
 
 Needs Rust, CMake and Ninja (`brew install cmake ninja`), and the Tauri 3 CLI
 (`cargo install tauri-cli --version 3.0.0-alpha.6 --locked`). The first build downloads
-the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef`.
+the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH`).
 
-- `cargo tauri dev` (from `src-tauri/`): build, bundle and run. On macOS CEF only runs
-  from inside an .app bundle, so plain `cargo run` won't work there.
-- `cargo tauri build`: release bundle in `src-tauri/target/release/bundle/`.
+- `cargo build -p misod` / `cargo test -p misod`: the daemon alone, no CEF needed.
+- `cargo tauri dev` (from `src-tauri/`): builds misod, then builds, bundles and runs the
+  app. On macOS CEF only runs from inside an .app bundle, so plain `cargo run` won't work.
+  Rebuilding the app leaves misod and its terminals running. A changed misod only takes
+  effect when misod restarts (`kill $(cat $MISO_HOME/misod.pid)`; the terminals end).
+- `cargo tauri build`: release bundle in `target/release/bundle/` (misod is not bundled
+  yet; the app looks for it next to its executable, in `target/`, then on PATH).
+- Tests and parallel copies: always set your own `MISO_HOME` and `MISO_PORT`, never the
+  defaults (they belong to the copy Ash is running). With its own `MISO_HOME` the app
+  also uses its own Chromium profile.
 
 Tauri 3 and its CEF runtime are alpha: pin versions, expect API changes.

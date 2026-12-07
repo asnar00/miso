@@ -24,12 +24,21 @@ webviews with no tab are closed; the selected project's selected tab is shown.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MISO_HOME` | `~/.miso` | state.json, logs, misod's pid file |
+| `MISO_HOME` | `~/.miso` | state.json, `misod.log`, `misod.pid`, `token`; when set explicitly, also the app's Chromium profile (`cef/`) |
 | `MISO_PORT` | `8720` | misod listens on 127.0.0.1:`MISO_PORT` (HTTP API and `/ws`) |
 
 Tests and parallel development use their own `MISO_HOME` and `MISO_PORT` (never the
 defaults, which belong to the copy Ash is using). The app passes both on to the misod it
-starts, and gives the interface the port through a Tauri command `config()`.
+starts, and gives the interface the port (and token) through a Tauri command `config()`.
+A copy run with its own `MISO_HOME` also gets its own Chromium profile in `$MISO_HOME/cef`:
+sharing the default one would hand the launch to the running copy (Chromium's process
+singleton).
+
+The misod the app starts is detached: its own session, and forked twice so it is not
+the app's child (`cargo tauri dev` kills the app's whole process tree by parent pid
+when it rebuilds). Its stderr goes to `$MISO_HOME/misod.log`. The app finds the binary
+next to its own executable, then in the workspace's `target/{debug,release}`, then on
+PATH; `cargo tauri dev` builds it first (`beforeDevCommand`).
 
 Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/state.json`,
 `MISO_API=http://127.0.0.1:$MISO_PORT`, `TERM=xterm-256color`, `COLORTERM=truecolor`.
@@ -74,7 +83,7 @@ to the selected project; `tab` defaults to that project's selected tab.
 | `/state` | the whole state |
 | `/tabs?project=P` | `{project, active_tab, tabs}` |
 | `/open?project=P&url=U` | new tab, selected; returns the tab |
-| `/navigate?project=P&tab=ID&url=U` | load U in the tab |
+| `/navigate?project=P&tab=ID&url=U` | load U in the tab (also recorded in the tab's `url`, so a window started later opens it there) |
 | `/select?project=P&tab=ID` | select a tab |
 | `/close?project=P&tab=ID` | close a tab |
 | `/reload?project=P&tab=ID` | reload |
@@ -82,9 +91,23 @@ to the selected project; `tab` defaults to that project's selected tab.
 | `/status?project=P&status=S` | set an agent status (step 4's hook calls this) |
 | `/health` | `{"ok": true, "pid": N, "version": "..."}` |
 
-## WebSocket `/ws` (the app's interface)
+## Requests from web pages (`token`)
 
-JSON text frames, each with a `t` field. On connect misod sends `state`.
+Any web page, in any browser on the machine, can reach 127.0.0.1, and `/ws` can type
+into a terminal. Browsers always send `Origin` with a page's requests, so a request
+with an `Origin` header (HTTP or `/ws`) must carry `?token=T`, where T is the contents
+of `$MISO_HOME/token` (made by misod on first start, mode 0600, kept across restarts);
+otherwise it gets 403. Requests with no `Origin` (curl, scripts, agents) need no token.
+The app's interface gets the token from `config()` (its origin isn't fixed: in
+development it's a local server such as `http://127.0.0.1:1431`).
+
+## WebSocket `/ws?token=T` (the app's interface)
+
+JSON text frames, each with a `t` field. On connect misod sends `state`. A connection
+gets `pty` and `pty_exit` only for projects it has opened with `pty_open`, starting
+exactly where its `pty_replay` ended (nothing lost or repeated); it opens them again
+after reconnecting. A connection that falls too far behind is closed (reconnect and
+replay).
 
 misod → interface:
 
@@ -113,11 +136,12 @@ interface → misod:
 | `set_split` | `split` |
 | `set_window` | `window` |
 
-Errors come back as `{"t": "error", "message": "..."}`.
+Errors come back as `{"t": "error", "op": "<the request's t>", "message": "..."}`.
 
 ## App side (Tauri commands the interface calls)
 
-- `config()` → `{port, home}`.
+- `config()` → `{port, home, token}` (the token is read from `$MISO_HOME/token` on each
+  call, so call it again before reconnecting).
 - `webviews_sync(tabs: [{id, url}], visible: id | null)`: create missing webviews, close
   ones not listed, show only `visible`.
 - `webview_action(id, op, url?)`: navigate/back/forward/reload/devtools.

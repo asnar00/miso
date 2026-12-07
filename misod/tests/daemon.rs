@@ -1,0 +1,216 @@
+//! Runs the misod binary on a scratch MISO_HOME and a free port, and drives it the way
+//! the interface and agents do.
+
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::{
+  io::{Read, Write},
+  net::TcpStream,
+  path::{Path, PathBuf},
+  process::{Child, Command, Stdio},
+  time::{Duration, Instant},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct Misod {
+  child: Child,
+}
+
+impl Drop for Misod {
+  fn drop(&mut self) {
+    let _ = self.child.kill();
+    let _ = self.child.wait();
+  }
+}
+
+fn start(home: &Path, port: u16) -> Misod {
+  let child = Command::new(env!("CARGO_BIN_EXE_misod"))
+    .env("MISO_HOME", home)
+    .env("MISO_PORT", port.to_string())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+  let m = Misod { child };
+  let t0 = Instant::now();
+  while get(port, "/health").is_err() {
+    assert!(t0.elapsed() < Duration::from_secs(10), "misod didn't start");
+    std::thread::sleep(Duration::from_millis(50));
+  }
+  m
+}
+
+fn free_port() -> u16 {
+  std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// GET path → (status, json)
+fn get(port: u16, path: &str) -> std::io::Result<(u16, Value)> {
+  let mut s = TcpStream::connect(("127.0.0.1", port))?;
+  write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+  let mut r = String::new();
+  s.read_to_string(&mut r)?;
+  let (head, body) = r.split_once("\r\n\r\n").unwrap();
+  let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+  Ok((status, serde_json::from_str(body).unwrap()))
+}
+
+fn ok(port: u16, path: &str) -> Value {
+  let (st, v) = get(port, path).unwrap();
+  assert_eq!(st, 200, "{path}: {v}");
+  v
+}
+
+async fn connect(port: u16) -> Ws {
+  connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap().0
+}
+
+async fn send(ws: &mut Ws, v: Value) {
+  ws.send(Message::Text(v.to_string().into())).await.unwrap();
+}
+
+/// Next message for which `f` returns Some, within 10 s.
+async fn until<T>(ws: &mut Ws, mut f: impl FnMut(&Value) -> Option<T>) -> T {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    let msg = tokio::time::timeout_at(deadline, ws.next()).await.expect("timed out").unwrap().unwrap();
+    if let Message::Text(t) = msg {
+      let v: Value = serde_json::from_str(&t).unwrap();
+      if let Some(x) = f(&v) {
+        return x;
+      }
+    }
+  }
+}
+
+fn b64(v: &Value) -> String {
+  String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(v.as_str().unwrap()).unwrap()).into()
+}
+
+fn scratch(name: &str) -> PathBuf {
+  let d = std::env::temp_dir().join(format!("misod-test-{name}-{}", std::process::id()));
+  let _ = std::fs::remove_dir_all(&d);
+  std::fs::create_dir_all(&d).unwrap();
+  d
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_end_to_end() {
+  let home = scratch("home");
+  let folder = scratch("proj");
+  // an existing state with a field this version doesn't know about
+  std::fs::write(
+    home.join("state.json"),
+    json!({ "projects": [], "future": { "x": 1 }, "split": 0.5 }).to_string(),
+  )
+  .unwrap();
+  let port = free_port();
+  let m = start(&home, port);
+
+  let h = ok(port, "/health");
+  assert_eq!(h["ok"], true);
+  assert_eq!(h["pid"], m.child.id());
+
+  let mut ws = connect(port).await;
+  let st = until(&mut ws, |v| (v["t"] == "state").then(|| v["state"].clone())).await;
+  assert_eq!(st["api"], format!("http://127.0.0.1:{port}"));
+  assert_eq!(st["future"]["x"], 1);
+
+  // add a project; errors come back as {"t":"error"}
+  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": "/no/such/folder" })).await;
+  let e = until(&mut ws, |v| (v["t"] == "error").then(|| v["message"].clone())).await;
+  assert!(e.as_str().unwrap().contains("no folder"), "{e}");
+  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap() })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "t").then_some(())).await;
+
+  // terminal: open, type, see output
+  send(&mut ws, json!({ "t": "pty_open", "project": "t", "cols": 80, "rows": 24 })).await;
+  until(&mut ws, |v| (v["t"] == "pty_replay").then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_write", "project": "t", "data": "echo hel''lo-$MISO_PROJECT\r" })).await;
+  let mut out = String::new();
+  until(&mut ws, |v| {
+    if v["t"] == "pty" {
+      out += &b64(&v["data"]);
+    }
+    out.contains("hello-t").then_some(())
+  })
+  .await;
+
+  // a second interface gets it all in the replay
+  let mut ws2 = connect(port).await;
+  send(&mut ws2, json!({ "t": "pty_open", "project": "t", "cols": 80, "rows": 24 })).await;
+  let replay = until(&mut ws2, |v| (v["t"] == "pty_replay").then(|| b64(&v["data"]))).await;
+  assert!(replay.contains("hello-t"), "{replay}");
+  drop(ws2);
+
+  // HTTP API
+  let tab = ok(port, "/open?project=t&url=example.com");
+  assert_eq!(tab["url"], "https://example.com");
+  let id = tab["id"].as_u64().unwrap();
+  let tabs = ok(port, "/tabs?project=t");
+  assert_eq!(tabs["active_tab"], id);
+  ok(port, "/open?url=localhost:3000"); // project defaults to the selected one
+  ok(port, &format!("/select?project=t&tab={id}"));
+  ok(port, "/navigate?url=https://example.org/");
+  let cmd = until(&mut ws, |v| (v["t"] == "cmd").then(|| v.clone())).await;
+  assert_eq!(cmd["op"], "navigate");
+  assert_eq!(cmd["tab"], id);
+  assert_eq!(cmd["url"], "https://example.org/");
+  ok(port, "/reload");
+  let cmd = until(&mut ws, |v| (v["t"] == "cmd").then(|| v.clone())).await;
+  assert_eq!(cmd["op"], "reload");
+  send(&mut ws, json!({ "t": "tab_update", "id": id, "title": "Example", "loading": false })).await;
+  send(&mut ws, json!({ "t": "set_split", "split": 0.3 })).await;
+  send(&mut ws, json!({ "t": "set_window", "window": { "x": 1, "y": 2, "w": 800, "h": 600 } })).await;
+  ok(port, "/status?status=working");
+  assert_eq!(get(port, "/status?status=bogus").unwrap().0, 400);
+  assert_eq!(get(port, "/nope").unwrap().0, 400);
+  assert_eq!(get(port, "/tabs?project=nope").unwrap().0, 400);
+  let other = ok(port, "/tabs")["tabs"][1]["id"].as_u64().unwrap();
+  ok(port, &format!("/close?tab={other}"));
+  ok(port, "/project?name=t");
+  std::thread::sleep(Duration::from_millis(200));
+  let st = ok(port, "/state");
+  let p = &st["projects"][0];
+  assert_eq!(p["status"], "working");
+  assert_eq!(p["tabs"].as_array().unwrap().len(), 1);
+  assert_eq!(p["tabs"][0]["title"], "Example");
+  assert_eq!(p["tabs"][0]["url"], "https://example.org/");
+  assert_eq!(st["split"], 0.3);
+  assert_eq!(st["window"]["w"], 800.0);
+
+  // the file matches, and survives a restart
+  let file: Value = serde_json::from_slice(&std::fs::read(home.join("state.json")).unwrap()).unwrap();
+  assert_eq!(file["projects"][0]["tabs"][0]["title"], "Example");
+  assert_eq!(file["future"]["x"], 1);
+  assert!(home.join("misod.pid").exists());
+  drop(ws);
+  drop(m);
+  let _m = start(&home, port);
+  let st = ok(port, "/state");
+  assert_eq!(st["projects"][0]["name"], "t");
+  assert_eq!(st["projects"][0]["tabs"][0]["url"], "https://example.org/");
+  assert_eq!(st["future"]["x"], 1);
+
+  // web pages can't connect
+  let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+    format!("ws://127.0.0.1:{port}/ws"),
+  )
+  .unwrap();
+  req.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+  assert!(connect_async(req).await.is_err());
+  let token = std::fs::read_to_string(home.join("token")).unwrap();
+  let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+    format!("ws://127.0.0.1:{port}/ws?token={token}"),
+  )
+  .unwrap();
+  req.headers_mut().insert("origin", "http://127.0.0.1:1431".parse().unwrap());
+  assert!(connect_async(req).await.is_ok());
+
+  // closing a project ends its terminal
+  let mut ws = connect(port).await;
+  send(&mut ws, json!({ "t": "project_close", "name": "t" })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().is_empty()).then_some(())).await;
+}
