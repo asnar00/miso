@@ -31,9 +31,15 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
 ## Agent-facing
 
 - `$MISO_HOME/state.json` (default `~/.miso`): projects, each with `tabs` (`id`, `url`,
-  `title`, `loading`), `active_tab`, `status`, plus `active`, `split`, `window`.
+  `title`, `loading`, `paused`, `held`), `active_tab`, `status`, `heavy`, plus `active`,
+  `split`, `window`, `gpu` (`holder`, `tainted`, ...).
 - HTTP API on 127.0.0.1:$MISO_PORT (default 8720): `/state`, `/tabs`, `/open`, `/navigate`,
-  `/select`, `/close`, `/reload`, `/project`, `/status`, `/health` (see design/misod.md).
+  `/select`, `/close`, `/reload`, `/project`, `/project_set`, `/status`, `/resume`, `/gpu`,
+  `/health` (see design/misod.md).
+- GPU rules (`misod/src/gpu.rs`, ported from mgr's miso): projects are GPU-heavy unless
+  in mgr's `keep_live`; one heavy project holds the GPU and the others' tabs are
+  `paused`; a GPU taint (`miso gpu --json`) pauses all heavy tabs and refuses loads; the
+  first misod start after boot `held`s every heavy tab until it's loaded or resumed.
 - Each terminal's environment has `MISO_PROJECT`, `MISO_STATE` and `MISO_API`, e.g.
   `curl "$MISO_API/open?project=$MISO_PROJECT&url=http://localhost:3000"`.
 

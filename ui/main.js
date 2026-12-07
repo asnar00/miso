@@ -119,7 +119,8 @@ function onMessage(m) {
     if (m.op === "project_add" && pendingProject) {
       pendingProject = null;
       $("popup-error").textContent = m.message;
-    } else console.warn("misod:", m.message);
+    } else if (["tab_new", "tab_action", "tab_resume"].includes(m.op)) notice(m.message);
+    else console.warn("misod:", m.message);
   }
 }
 
@@ -200,14 +201,50 @@ function reportBounds() {
   invoke("set_browser_bounds", { x: r.left, y: r.top, w: r.width, h: r.height });
 }
 
-// One webview per tab in misod's state; only the selected project's selected tab
-// shows, and nothing while the popup is open (the page would cover it).
+// One webview per live tab in misod's state; only the selected project's selected tab
+// shows, and nothing while the popup is open (the page would cover it). Paused and
+// held tabs (the GPU rules, design/misod.md) get no webview: closing it is what
+// pauses the page, and resuming makes a new one at the tab's url.
+const live = (t) => !t.paused && !t.held;
 function syncViews() {
   if (!state) return;
-  const tabs = state.projects.flatMap((p) => p.tabs.map((t) => ({ id: t.id, url: t.url })));
+  const tabs = state.projects.flatMap((p) => p.tabs.filter(live).map((t) => ({ id: t.id, url: t.url })));
   const p = current();
-  const visible = $("popup").hidden && p && p.tabs.some((t) => t.id === p.active_tab) ? p.active_tab : null;
+  const visible = $("popup").hidden && p && p.tabs.some((t) => t.id === p.active_tab && live(t)) ? p.active_tab : null;
   invoke("webviews_sync", { tabs, visible });
+}
+
+// The placeholder over the content pane when the selected tab is paused or held.
+function renderHold(t) {
+  const el = $("gpu-hold");
+  el.hidden = !t || live(t);
+  if (el.hidden) return;
+  const g = state.gpu || {};
+  const text = $("gpu-hold-text");
+  const code = (s) => `<code>${s}</code>`;
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  let resumable = true;
+  if (g.tainted) {
+    resumable = false;
+    const why = (g.reasons || []).join("; ") || "a GPU recovery";
+    text.innerHTML = `GPU-heavy pages are held: the GPU is tainted (${esc(why)}).<br>` +
+      `They stay held until the next boot, or until you run ${code("miso gpu clear")}.`;
+  } else if (t.held) {
+    text.innerHTML = `held since the restart, in case this page crashed the Mac:<br>${esc(prettyUrl(t.url))}<br>click to load it`;
+  } else {
+    text.innerHTML = g.holder ? `paused: ${esc(g.holder)} has the GPU<br>click to resume` : "paused<br>click to resume";
+  }
+  el.classList.toggle("resumable", resumable);
+  el.onclick = resumable ? () => send({ t: "tab_resume", id: t.id }) : null;
+}
+
+let noticeTimer = null;
+function notice(msg) {
+  $("notice").textContent = msg;
+  $("notice").title = msg;
+  $("notice").hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => ($("notice").hidden = true), 8000);
 }
 
 new ResizeObserver(() => {
@@ -245,9 +282,9 @@ split.addEventListener("pointercancel", endDrag);
 
 // ------------------------------------------------------------------ tabs
 
-function tabEl({ label, title, active, dot, onSelect, onClose }) {
+function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
   const el = document.createElement("div");
-  el.className = "tab" + (active ? " active" : "");
+  el.className = "tab" + (active ? " active" : "") + (paused ? " paused" : "");
   el.title = title || label;
   if (dot) {
     const d = document.createElement("span");
@@ -276,7 +313,7 @@ function renderProjects() {
   state.projects.forEach((p, i) => {
     const el = tabEl({
       label: p.name,
-      title: p.path,
+      title: p.path + (p.heavy ? (state.gpu && state.gpu.holder === p.name ? " (GPU-heavy; has the GPU)" : " (GPU-heavy)") : ""),
       active: p.name === state.active,
       onSelect: () => send({ t: "project_select", name: p.name }),
       onClose: () => {
@@ -310,6 +347,7 @@ function renderTabs() {
         title: prettyUrl(t.url),
         active: t.id === p.active_tab,
         dot: t.loading,
+        paused: !live(t),
         onSelect: () => send({ t: "tab_select", project: p.name, id: t.id }),
         onClose: () => send({ t: "tab_close", project: p.name, id: t.id }),
       })
@@ -318,6 +356,7 @@ function renderTabs() {
   $("empty").style.display = tabs.length ? "none" : "";
   for (const b of ["back", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
   const active = p && tabs.find((t) => t.id === p.active_tab);
+  renderHold(active);
   if (document.activeElement !== $("url")) $("url").value = active ? prettyUrl(active.url) : "";
 }
 
