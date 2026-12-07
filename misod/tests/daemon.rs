@@ -201,6 +201,13 @@ async fn daemon_end_to_end() {
   .unwrap();
   req.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
   assert!(connect_async(req).await.is_err());
+  let token = std::fs::read_to_string(home.join("token")).unwrap();
+  let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+    format!("ws://127.0.0.1:{port}/ws?token={token}"),
+  )
+  .unwrap();
+  req.headers_mut().insert("origin", "http://127.0.0.1:1431".parse().unwrap());
+  assert!(connect_async(req).await.is_ok());
 
   // closing a project ends its terminal
   let mut ws = connect(port).await;

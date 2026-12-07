@@ -33,6 +33,8 @@ use tauri::{
 pub struct Config {
   pub port: u16,
   pub home: PathBuf,
+  /// misod's token for web-page clients ($MISO_HOME/token), read on each config() call.
+  pub token: String,
   /// MISO_HOME was given explicitly (a test or parallel copy).
   #[serde(skip)]
   pub custom_home: bool,
@@ -45,7 +47,7 @@ impl Config {
       dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(".miso")
     });
     let port = std::env::var("MISO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8720);
-    Config { port, home, custom_home: given.is_some() }
+    Config { port, home, token: String::new(), custom_home: given.is_some() }
   }
 }
 
@@ -99,11 +101,19 @@ fn ensure_misod(cfg: &Config) {
   #[cfg(unix)]
   {
     use std::os::unix::process::CommandExt;
-    // its own session: no signal aimed at the app (or its terminal) reaches it
+    // Its own session, so no signal aimed at the app (or its terminal) reaches it; and
+    // forked once more so it's not our child either: `cargo tauri dev` kills the app's
+    // whole process tree (by parent pid) when it rebuilds.
     unsafe {
       cmd.pre_exec(|| {
-        libc::setsid();
-        Ok(())
+        if libc::setsid() == -1 {
+          return Err(std::io::Error::last_os_error());
+        }
+        match libc::fork() {
+          -1 => Err(std::io::Error::last_os_error()),
+          0 => Ok(()),         // the grandchild goes on to exec misod
+          _ => libc::_exit(0), // the child ends here
+        }
       });
     }
   }
@@ -114,20 +124,21 @@ fn ensure_misod(cfg: &Config) {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
     cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
   }
-  match cmd.spawn() {
-    Ok(child) => {
-      eprintln!("miso: started misod ({}) pid {}", bin.display(), child.id());
-      // not waited for: it outlives us (init reaps it)
-      std::mem::forget(child);
-    }
-    Err(e) => {
-      eprintln!("miso: can't start misod ({}): {e}", bin.display());
-      return;
-    }
+  #[cfg(unix)]
+  let spawned = cmd.status().map(|_| ()); // the intermediate child exits at once
+  #[cfg(not(unix))]
+  let spawned = cmd.spawn().map(std::mem::forget);
+  if let Err(e) = spawned {
+    eprintln!("miso: can't start misod ({}): {e}", bin.display());
+    return;
   }
   let t0 = Instant::now();
   while misod_get(cfg.port, "/health").is_none() && t0.elapsed() < Duration::from_secs(10) {
     std::thread::sleep(Duration::from_millis(50));
+  }
+  match misod_get(cfg.port, "/health") {
+    Some(h) => eprintln!("miso: started misod ({}), pid {}", bin.display(), h["pid"]),
+    None => eprintln!("miso: started misod ({}) but it isn't answering", bin.display()),
   }
 }
 
@@ -201,7 +212,9 @@ fn create_webview(app: &AppHandle, id: u64, url: &str) -> Result<Webview, String
 
 #[tauri::command]
 async fn config(app: AppHandle) -> Config {
-  miso(&app).config.clone()
+  let mut c = miso(&app).config.clone();
+  c.token = std::fs::read_to_string(c.home.join("token")).unwrap_or_default().trim().to_string();
+  c
 }
 
 #[derive(Deserialize)]

@@ -69,8 +69,10 @@ function send(msg) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
-function connect(port) {
-  ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+async function connect() {
+  // asked each time: misod may have been restarted
+  const cfg = await invoke("config");
+  ws = new WebSocket(`ws://127.0.0.1:${cfg.port}/ws?token=${encodeURIComponent(cfg.token)}`);
   ws.onopen = () => {
     retry = 250;
     clearTimeout(offlineTimer);
@@ -87,7 +89,7 @@ function connect(port) {
     ws = null;
     // only say so if it lasts
     if (!offlineTimer) offlineTimer = setTimeout(() => ($("offline").hidden = false), 1500);
-    setTimeout(() => connect(port), retry);
+    setTimeout(connect, retry);
     retry = Math.min(retry * 2, 5000);
   };
 }
@@ -408,4 +410,4 @@ window.addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------------ start
 
-invoke("config").then((cfg) => connect(cfg.port));
+connect();

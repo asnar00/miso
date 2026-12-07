@@ -74,6 +74,8 @@ pub struct Daemon {
   next_generation: Mutex<u64>,
   pub events: broadcast::Sender<Event>,
   dirty: Notify,
+  /// Required from web-page clients (see server::allowed); kept in $MISO_HOME/token.
+  pub token: String,
 }
 
 pub fn user_home() -> PathBuf {
@@ -96,6 +98,7 @@ impl Daemon {
     if let Err(e) = st.save(&config.state_path()) {
       eprintln!("misod: can't write {}: {e}", config.state_path().display());
     }
+    let token = load_token(&config.home.join("token"));
     let (events, _) = broadcast::channel(4096);
     Arc::new(Daemon {
       config,
@@ -105,6 +108,7 @@ impl Daemon {
       next_generation: Mutex::new(0),
       events,
       dirty: Notify::new(),
+      token,
     })
   }
 
@@ -431,6 +435,37 @@ impl Daemon {
       let _ = p.child.kill();
     }
   }
+}
+
+/// The token in `path`, made (random, readable only by this user) if there isn't one.
+/// Kept across restarts, so an interface that reconnects still has the right one.
+fn load_token(path: &std::path::Path) -> String {
+  if let Ok(t) = std::fs::read_to_string(path) {
+    if t.trim().len() >= 32 {
+      return t.trim().to_string();
+    }
+  }
+  let mut bytes = [0u8; 24];
+  let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+  if random.is_err() {
+    // no /dev/urandom (Windows): the std hasher's random keys
+    use std::hash::{BuildHasher, Hasher};
+    for chunk in bytes.chunks_mut(8) {
+      let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+      h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+      chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
+    }
+  }
+  let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+  let mut opts = std::fs::OpenOptions::new();
+  opts.write(true).create(true).truncate(true);
+  #[cfg(unix)]
+  std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+  match opts.open(path).and_then(|mut f| f.write_all(token.as_bytes())) {
+    Ok(()) => {}
+    Err(e) => eprintln!("misod: can't write {}: {e}", path.display()),
+  }
+  token
 }
 
 /// What the user typed in a URL bar (or an agent passed) as a URL: full URLs as they

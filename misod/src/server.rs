@@ -30,19 +30,17 @@ pub fn router(d: D) -> Router {
 }
 
 /// Web pages can reach 127.0.0.1 too (any site open in any browser), and a WebSocket
-/// here can type into a terminal. Browsers always say where a request comes from, so
-/// only requests from miso's own interface, or with no Origin (curl, scripts, agents),
-/// are served.
-fn origin_allowed(headers: &HeaderMap) -> bool {
-  match headers.get("origin").map(|o| o.to_str().unwrap_or("")) {
-    None => true,
-    Some(o) => matches!(o, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"),
-  }
+/// here can type into a terminal. Browsers always say where a request comes from, so a
+/// request with an Origin (from a web page) must carry `token=` with the contents of
+/// `$MISO_HOME/token`, which only local processes can read; the app passes it to the
+/// interface. Requests with no Origin (curl, scripts, agents) need no token.
+fn allowed(d: &D, headers: &HeaderMap, q: &HashMap<String, String>) -> bool {
+  headers.get("origin").is_none() || q.get("token").is_some_and(|t| *t == d.token)
 }
 
 fn forbidden(headers: &HeaderMap) -> Response {
-  eprintln!("misod: refused a request from origin {:?}", headers.get("origin"));
-  (StatusCode::FORBIDDEN, Json(json!({ "error": "origin not allowed" }))).into_response()
+  eprintln!("misod: refused a request from origin {:?} (no valid token)", headers.get("origin"));
+  (StatusCode::FORBIDDEN, Json(json!({ "error": "a request from a web page needs miso's token" }))).into_response()
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -53,7 +51,7 @@ async fn http(
   uri: Uri,
   Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-  if !origin_allowed(&headers) {
+  if !allowed(&d, &headers, &q) {
     return forbidden(&headers);
   }
   match api(&d, uri.path(), &q) {
@@ -118,8 +116,13 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
 
 // ---------------------------------------------------------------- WebSocket
 
-async fn ws(AxState(d): AxState<D>, headers: HeaderMap, up: WebSocketUpgrade) -> Response {
-  if !origin_allowed(&headers) {
+async fn ws(
+  AxState(d): AxState<D>,
+  headers: HeaderMap,
+  Query(q): Query<HashMap<String, String>>,
+  up: WebSocketUpgrade,
+) -> Response {
+  if !allowed(&d, &headers, &q) {
     return forbidden(&headers);
   }
   up.max_message_size(16 << 20).on_upgrade(move |socket| connection(d, socket))
