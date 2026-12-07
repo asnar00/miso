@@ -74,7 +74,7 @@ Every terminal misod starts gets `MISO_PROJECT=<name>`, `MISO_STATE=$MISO_HOME/s
 }
 ```
 
-- `host`: null for local; an ssh destination for a remote project (step 7).
+- `host`: null for local; for a remote project, a host name (see "Remote projects").
 - `command`: typed into a new terminal once it starts (null: just the shell).
 - `heavy`: GPU-heavy (see GPU rules). `status`: `working` | `waiting` | `idle` | `unknown` (step 4).
 - Tab `paused`, `held` and `gpu`: see GPU rules.
@@ -100,6 +100,7 @@ to the selected project; `tab` defaults to that project's selected tab.
 | `/project_set?name=P&heavy=true\|false&command=C&host=H` | change a project's settings; each field optional, an empty `command`/`host` clears it (applies to the next terminal) |
 | `/resume?project=P&tab=ID` | load a paused or held tab again (its project takes the GPU) |
 | `/gpu` | `{holder, tainted, reasons, recoveries, resets, since, checked, heavy: [{name, live, paused, held}]}` |
+| `/remote?host=H` | the projects on a remote host: `{host, projects, chats}` (`chats`: those with a live dtach session); runs ssh, so it can take seconds (gives up after 15) |
 | `/health` | `{"ok": true, "pid": N, "version": "...", "gpu": {"holder", "tainted"}}` |
 
 ## GPU rules
@@ -136,6 +137,51 @@ the app just doesn't make webviews for tabs that aren't live.
   who has the GPU (click: `tab_resume`), the hold (click: `tab_resume`), or the taint
   and `miso gpu clear` (not clickable). Refusals of `tab_new`/`tab_action`/`tab_resume`
   are shown briefly in the top bar.
+
+## Remote projects (`misod/src/remote.rs`)
+
+A project with `host` set runs on another machine. Added from the + popup as
+`host:name` or `host:path` (`mini:unseen`, `me@box:~/src/x`); its name may only use
+letters, digits, `.`, `_`, `-`; `path` defaults to `~/projects/<name>` on the host.
+
+Its terminal runs `misod connect <host> <connect command>` instead of a local shell, and
+`command` is not typed into it (the remote session starts its own agent, once). `misod
+connect` runs the connect command with `sh -c`; when it ends it prints a dim
+`[miso: ...]` line in the terminal and runs it again: after a backoff (1 s, doubling to
+30 s, reset by a connection that lasted a minute) if it failed (a dropped ssh exits 255),
+or after a key press if it ended cleanly (the remote session was closed on purpose). Any
+key skips the wait; ctrl-C or ctrl-D in the wait ends the terminal (`pty_exit`). The
+remote session itself (dtach/tmux on the host) keeps the agent running across drops.
+
+The connect command for a host, first match wins:
+
+1. `MISO_CONNECT` in misod's environment: used for every remote project (tests).
+2. `$MISO_HOME/hosts.json`: `{"<host>": {"connect": "<sh command>", "list": "<sh command>"}}`.
+3. host `mini`, when `~/.local/bin/mini` exists: `~/.local/bin/mini --chat <name>` (that
+   script holds the address, reconnects on its own after drops, and attaches with
+   `deskattach <name>` on the mini: dtach, claude started once). Zero config.
+4. otherwise `host` is an ssh destination (`user@machine`, or a `~/.ssh/config` alias):
+   `ssh -t` with keepalives, running on the host, in its login shell: cd to `path` (else
+   `~/<name>`, else home), then `dtach -A ~/.dtach/<name>.sock -E -r winch` (else
+   `tmux new-session -A -s miso-<name>`, else, with a warning, a plain shell that ends
+   with the connection), running `command` then a login shell. Needs key-based ssh.
+
+Connect and list commands get `MISO_HOST`, `MISO_PROJECT`, `MISO_REMOTE_PATH`,
+`MISO_COMMAND` (and, for case 4, `MISO_REMOTE_CMD`, the script above) in their
+environment, so a hosts.json entry needs no quoting, e.g.
+`"connect": "exec ssh -t \"$MISO_HOST\" dtach -A .dtach/$MISO_PROJECT.sock -E zsh -l"`.
+`/remote` runs the host's `list` (default: `ssh -o BatchMode=yes`, or the mini script),
+which is given a listing script as `$MISO_LIST`.
+
+**`show` from any terminal, remote ones included.** The iTerm2-era `show` script (the one
+on the mini) writes `ESC ] 1337 ; SetUserVar=deskshow=<base64 "pane|nonce|url"> BEL` to
+its terminal. That travels through dtach and ssh like any output, and misod watches
+every terminal's output for it: pane `1` loads the project's selected tab (a new one if
+none), `N` the Nth tab (opened if fewer; selected), `runner` a runner tab of its own
+(shared with mgr's `newapp.py` through `$MISO_HOME/show-runner.json`). Only http(s) and
+`about:blank` URLs (anything a terminal prints could contain the sequence). The
+sequence stays in the output; xterm.js ignores it. `localhost` in a remote agent's URL
+means this machine, as it did in iTerm2.
 
 ## Requests from web pages (`token`)
 

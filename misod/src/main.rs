@@ -9,13 +9,23 @@
 
 mod daemon;
 mod gpu;
+mod remote;
 mod server;
 mod state;
 
 use daemon::{Config, Daemon};
 
+fn main() {
+  // `misod connect <host> <cmd>`: a remote project's terminal (see remote.rs)
+  let args: Vec<String> = std::env::args().skip(1).collect();
+  if args.first().map(String::as_str) == Some("connect") {
+    std::process::exit(remote::connect_main(&args[1..]));
+  }
+  serve();
+}
+
 #[tokio::main]
-async fn main() {
+async fn serve() {
   let config = Config::from_env();
   let addr = format!("127.0.0.1:{}", config.port);
   let listener = match tokio::net::TcpListener::bind(&addr).await {
