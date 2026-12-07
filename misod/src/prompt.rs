@@ -81,16 +81,25 @@ pub fn take(dir: &Path, project: &str, now: SystemTime, boot: Option<SystemTime>
 /// conversation, falling back to a new one, as claude-start does:
 /// `claude --continue … "$MISO_PROMPT" || claude … "$MISO_PROMPT"`.
 /// Anything else gets the prompt as a last argument.
+///
+/// Without a prompt, a plain claude command also continues the project's last
+/// conversation if there is one (`claude --continue … || claude …`), so an agent
+/// picks up where it left off whenever its terminal starts.
 pub fn command_line(command: &str, with_prompt: bool) -> String {
   let command = command.trim();
-  if !with_prompt {
-    return command.to_string();
-  }
   const P: &str = "\"$MISO_PROMPT\"";
   let words: Vec<&str> = command.split_whitespace().collect();
   let simple = !command.contains(['|', '&', ';', '<', '>', '(', ')', '`', '$', '\n']);
   let is_claude = words.first().is_some_and(|w| w.rsplit('/').next() == Some("claude"));
   let continues = words.iter().any(|w| matches!(*w, "-c" | "--continue" | "-r" | "--resume") || w.starts_with("--resume="));
+  if !with_prompt {
+    if simple && is_claude && !continues {
+      let (prog, rest) = (words[0], words[1..].join(" "));
+      let rest = if rest.is_empty() { String::new() } else { format!(" {rest}") };
+      return format!("{prog} --continue{rest} || {prog}{rest}");
+    }
+    return command.to_string();
+  }
   if simple && is_claude && !continues {
     let (prog, rest) = (words[0], words[1..].join(" "));
     let rest = if rest.is_empty() { String::new() } else { format!("{rest} ") };
@@ -175,7 +184,10 @@ mod tests {
 
   #[test]
   fn command_lines() {
-    assert_eq!(command_line("claude", false), "claude");
+    assert_eq!(command_line("claude", false), "claude --continue || claude");
+    assert_eq!(command_line("claude --model opus", false), "claude --continue --model opus || claude --model opus");
+    assert_eq!(command_line("claude --continue", false), "claude --continue");
+    assert_eq!(command_line("cat", false), "cat");
     assert_eq!(command_line(" claude ", true), r#"claude --continue "$MISO_PROMPT" || claude "$MISO_PROMPT""#);
     assert_eq!(
       command_line("claude --dangerously-skip-permissions", true),

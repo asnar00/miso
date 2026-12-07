@@ -290,7 +290,7 @@ async fn commands_prompts_and_statuses() {
   send(&mut ws, json!({ "t": "project_add", "name": "q", "path": f, "command": format!("{fake} --flag") })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "q").then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "q", "cols": 200, "rows": 24 })).await;
-  output_until(&mut ws, "q", "ARGS[1]: <--flag>").await;
+  output_until(&mut ws, "q", "ARGS[2]: <--continue> <--flag>").await;
   assert!(!old.exists());
 
   // statuses: set by the hook's endpoint; the terminal ending clears it
