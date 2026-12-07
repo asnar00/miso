@@ -13,7 +13,10 @@
 //!   (storage access, FedCM sign-in, local network access, …) are left to Chromium's
 //!   default, so sign-in flows keep working.
 
-use std::path::{Path, PathBuf};
+use std::{
+  path::{Path, PathBuf},
+  sync::{Arc, Mutex},
+};
 use tauri::{
   webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse, WebviewBuilder},
   AppHandle, Emitter, Runtime, Url,
@@ -22,7 +25,16 @@ use tauri::{
 /// Wire a tab's webview up to the policies above.
 pub fn attach<R: Runtime>(builder: WebviewBuilder<R>, app: &AppHandle<R>, id: u64) -> WebviewBuilder<R> {
   let (a1, a2) = (app.clone(), app.clone());
+  // The page's URL, for the permission policy. Kept here because the handlers run on
+  // CEF's UI thread, where asking the webview for its URL would wait on the event
+  // loop and hang the app.
+  let page = Arc::new(Mutex::new(None::<Url>));
+  let page2 = page.clone();
   builder
+    .on_navigation(move |url| {
+      *page2.lock().unwrap() = Some(url.clone());
+      true
+    })
     .on_new_window(move |url, _features| {
       let _ = a1.emit_to("ui", "tab-new-window", serde_json::json!({ "id": id, "url": url.to_string() }));
       NewWindowResponse::Deny
@@ -51,12 +63,12 @@ pub fn attach<R: Runtime>(builder: WebviewBuilder<R>, app: &AppHandle<R>, id: u6
       }
       true
     })
-    .on_permission_request(|wv, kind| {
+    .on_permission_request(move |_wv, kind| {
       if kind == PermissionKind::Other {
         return PermissionResponse::Default;
       }
-      match wv.url() {
-        Ok(u) if is_local(&u) => PermissionResponse::Allow,
+      match &*page.lock().unwrap() {
+        Some(u) if is_local(u) => PermissionResponse::Allow,
         _ => PermissionResponse::Deny,
       }
     })

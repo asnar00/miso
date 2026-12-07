@@ -10,8 +10,10 @@ const fontSize = () => {
 };
 
 // Links in terminal output (plain URLs and OSC 8 hyperlinks) open as a new content
-// tab in that terminal's project.
-function openLink(project, uri) {
+// tab in that terminal's project. Not when the click ended a drag that selected
+// text (to copy part of a URL).
+function openLink(project, term, uri) {
+  if (term.hasSelection()) return;
   if (/^https?:\/\//i.test(uri)) send({ t: "tab_new", project, url: uri });
 }
 
@@ -19,8 +21,8 @@ function termExtras(name, t) {
   const term = t.term;
   t.search = new SearchAddon.SearchAddon();
   term.loadAddon(t.search);
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => openLink(name, uri)));
-  term.options.linkHandler = { activate: (_e, uri) => openLink(name, uri) };
+  term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => openLink(name, term, uri)));
+  term.options.linkHandler = { activate: (_e, uri) => openLink(name, term, uri) };
   // Copy on select, as in iTerm2: whatever is selected with the mouse is copied.
   t.el.addEventListener("mouseup", () => {
     const s = term.getSelection();
@@ -29,8 +31,8 @@ function termExtras(name, t) {
   term.attachCustomKeyEventHandler((e) => {
     // miso's own shortcuts aren't keys for the terminal
     if (shortcutFor(e)) return false;
+    // On macOS ⌘C/⌘V reach xterm through the Edit menu, as copy and paste events.
     // Linux/Windows: Ctrl+Shift+C / Ctrl+Shift+V copy and paste (Ctrl+C is ^C).
-    // On macOS ⌘C/⌘V come through the Edit menu as copy and paste events.
     if (!IS_MAC && e.type === "keydown" && e.ctrlKey && e.shiftKey) {
       if (e.code === "KeyC") {
         const s = term.getSelection();
@@ -59,7 +61,30 @@ function focusTerm() {
 let focusTermAfterRender = false;
 let findProject = null;
 
+// A new tab's page takes the keyboard when Chromium creates and loads it. If the
+// interface had it (you were typing in the terminal or the URL bar), take it back.
+let knownTabs = null; // tab ids seen so far (null before the first render)
+const refocus = new Map(); // new tab id -> deadline
+const keepUiFocus = () => invoke("focus_view", { id: null }).catch(() => {});
+listen("tab-page", (e) => {
+  const until = refocus.get(e.payload.id);
+  if (until === undefined) return;
+  if (Date.now() < until) keepUiFocus();
+  if (e.payload.loading === false) refocus.delete(e.payload.id);
+});
+
+function noticeNewTabs() {
+  const ids = state.projects.flatMap((p) => p.tabs.map((t) => t.id));
+  const starting = !knownTabs; // at startup every page is new; the terminal gets the keyboard
+  const fresh = starting ? ids : ids.filter((id) => !knownTabs.has(id));
+  knownTabs = new Set(ids);
+  if (!fresh.length || !(starting || document.hasFocus())) return;
+  for (const id of fresh) refocus.set(id, Date.now() + 5000);
+  setTimeout(keepUiFocus, 100);
+}
+
 function afterRender() {
+  noticeNewTabs();
   const n = fontSize();
   for (const t of Object.values(terms)) {
     if (t.term.options.fontSize !== n) {

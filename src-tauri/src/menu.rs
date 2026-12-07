@@ -20,6 +20,7 @@ const SHORTCUTS: &[(&str, &[(Option<&str>, &str, &str)])] = &[
       (Some("find"), "Find in Terminal", "CmdOrCtrl+F"),
       (None, "", ""),
       (Some("font-bigger"), "Larger Text", "CmdOrCtrl+Equal"),
+      (Some("font-bigger#plus"), "Larger Text", "CmdOrCtrl+Shift+Equal"), // ⌘+ on most layouts
       (Some("font-smaller"), "Smaller Text", "CmdOrCtrl+Minus"),
       (Some("font-reset"), "Actual Size", "CmdOrCtrl+0"),
       (None, "", ""),
@@ -114,7 +115,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
   menu.append(&window)?;
   app.set_menu(menu)?;
   app.on_menu_event(|app, e| {
-    if let Some(action) = e.id().as_ref().strip_prefix(PREFIX) {
+    if let Some(id) = e.id().as_ref().strip_prefix(PREFIX) {
+      // ids are unique; a second key for the same action is `action#name`
+      let action = id.split('#').next().unwrap_or(id);
       let _ = app.emit_to("ui", "shortcut", action);
     }
   });
