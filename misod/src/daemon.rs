@@ -2,18 +2,21 @@
 //! stream every connected interface listens to. Everything that changes state goes
 //! through here, whether it came from the HTTP API or the WebSocket.
 
+use crate::prompt;
 use crate::state::{Frame, Project, State, Tab, STATUSES};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::{
-  collections::HashMap,
+  collections::{HashMap, HashSet},
   io::{Read, Write},
   path::PathBuf,
   sync::{Arc, Mutex},
-  time::Duration,
+  time::{Duration, SystemTime},
 };
 use tokio::sync::{broadcast, Notify};
 
 pub const SCROLLBACK: usize = 512 * 1024;
+/// A new project's command unless one is given.
+pub const DEFAULT_COMMAND: &str = "claude";
 
 /// What every connected interface hears about.
 #[derive(Clone, Debug)]
@@ -61,6 +64,9 @@ impl Config {
   pub fn state_path(&self) -> PathBuf {
     self.home.join("state.json")
   }
+  pub fn prompts_dir(&self) -> PathBuf {
+    self.home.join("prompts")
+  }
   pub fn api(&self) -> String {
     format!("http://127.0.0.1:{}", self.port)
   }
@@ -72,6 +78,10 @@ pub struct Daemon {
   ptys: Mutex<HashMap<String, Pty>>,
   scrollback: Mutex<HashMap<String, Scrollback>>,
   next_generation: Mutex<u64>,
+  /// Terminals waiting (just after a boot) for mgr to write this boot's prompts.
+  starting: Mutex<HashSet<String>>,
+  /// Each project's last requested terminal size.
+  sizes: Mutex<HashMap<String, (u16, u16)>>,
   pub events: broadcast::Sender<Event>,
   dirty: Notify,
   /// Required from web-page clients (see server::allowed); kept in $MISO_HOME/token.
@@ -87,11 +97,15 @@ impl Daemon {
     let first_run = !config.state_path().exists();
     let mut st = State::load(&config.state_path());
     st.api = config.api();
+    // No terminal outlives misod, so no agent's last status still holds.
+    for p in st.projects.iter_mut() {
+      p.status = "unknown".into();
+    }
     // first run: start with miso itself, if it's there
     if first_run && st.projects.is_empty() {
       let path = user_home().join("projects").join("miso");
       if path.is_dir() {
-        st.projects.push(Project::new("miso".into(), path.to_string_lossy().into(), None, None));
+        st.projects.push(Project::new("miso".into(), path.to_string_lossy().into(), None, Some(DEFAULT_COMMAND.into())));
         st.active = Some("miso".into());
       }
     }
@@ -106,6 +120,8 @@ impl Daemon {
       ptys: Mutex::new(HashMap::new()),
       scrollback: Mutex::new(HashMap::new()),
       next_generation: Mutex::new(0),
+      starting: Mutex::new(HashSet::new()),
+      sizes: Mutex::new(HashMap::new()),
       events,
       dirty: Notify::new(),
       token,
@@ -154,7 +170,11 @@ impl Daemon {
       return Err("empty name".into());
     }
     let host = host.map(str::trim).filter(|h| !h.is_empty()).map(String::from);
-    let command = command.map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+    // not given: the default; given but empty: none (just the shell)
+    let command = match command {
+      None => Some(DEFAULT_COMMAND.to_string()),
+      Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
+    };
     let spec = path.map(str::trim).filter(|p| !p.is_empty());
     let path = match (&host, spec) {
       (Some(_), Some(p)) => p.to_string(),
@@ -177,6 +197,18 @@ impl Daemon {
       }
       st.projects.push(Project::new(name.clone(), path, host, command));
       st.active = Some(name.clone());
+      Ok(())
+    })
+  }
+
+  /// Change a project's settings. `command` (empty: none, just the shell) is used
+  /// the next time its terminal starts.
+  pub fn project_set(&self, name: &str, command: Option<&str>) -> Result<(), String> {
+    self.update(|st| {
+      let p = st.project_mut(name)?;
+      if let Some(c) = command {
+        p.command = Some(c.trim().to_string()).filter(|c| !c.is_empty());
+      }
       Ok(())
     })
   }
@@ -332,9 +364,9 @@ impl Daemon {
   /// and the output offset it ends at. Holding the scrollback lock while reading means
   /// no output is lost or repeated between the replay and the `pty` events after it.
   pub fn pty_open(self: &Arc<Self>, project: &str, cols: u16, rows: u16) -> Result<(Vec<u8>, u64), String> {
-    let running = self.ptys.lock().unwrap().contains_key(project);
+    let running = self.ptys.lock().unwrap().contains_key(project) || self.starting.lock().unwrap().contains(project);
     if !running {
-      self.pty_start(project, cols, rows)?;
+      self.pty_begin(project, cols, rows)?;
     } else {
       self.pty_resize(project, cols, rows);
     }
@@ -352,13 +384,58 @@ impl Daemon {
     if cols == 0 || rows == 0 {
       return;
     }
+    self.sizes.lock().unwrap().insert(project.to_string(), (cols, rows));
     if let Some(p) = self.ptys.lock().unwrap().get(project) {
       let _ = p.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
     }
   }
 
+  /// Start the terminal now, or, just after a boot when mgr hasn't yet written this
+  /// boot's restart prompts, once it has (or WAIT has passed), as claude-start does.
+  fn pty_begin(self: &Arc<Self>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let project = self.state.lock().unwrap().project(name)?.clone();
+    self.sizes.lock().unwrap().insert(name.to_string(), (cols, rows));
+    let dir = self.config.prompts_dir();
+    let boot = prompt::boot_time();
+    if project.command.is_none() || project.host.is_some() || !prompt::should_wait(&dir, SystemTime::now(), boot) {
+      return self.pty_start(name, cols, rows);
+    }
+    self.starting.lock().unwrap().insert(name.to_string());
+    self.output(name, "miso: waiting for mgr's boot agent\u{2026}\r\n".as_bytes());
+    let (d, name) = (self.clone(), name.to_string());
+    std::thread::spawn(move || {
+      let t0 = std::time::Instant::now();
+      while t0.elapsed() < prompt::WAIT && prompt::should_wait(&dir, SystemTime::now(), boot) {
+        std::thread::sleep(Duration::from_secs(1));
+      }
+      let (cols, rows) = d.sizes.lock().unwrap().get(&name).copied().unwrap_or((cols, rows));
+      if let Err(e) = d.pty_start(&name, cols, rows) {
+        eprintln!("misod: can't start the terminal for {name}: {e}");
+      }
+      d.starting.lock().unwrap().remove(&name);
+      if !d.ptys.lock().unwrap().contains_key(&name) {
+        let _ = d.events.send(Event::PtyExit { project: name.into() });
+      }
+    });
+    Ok(())
+  }
+
+  /// Output that isn't the terminal's (a note from misod), into its scrollback.
+  fn output(&self, name: &str, data: &[u8]) {
+    let mut sbs = self.scrollback.lock().unwrap();
+    let sb = sbs.entry(name.to_string()).or_default();
+    sb.buf.extend_from_slice(data);
+    sb.total += data.len() as u64;
+    let _ = self.events.send(Event::Pty { project: name.into(), end: sb.total, data: data.into() });
+  }
+
   fn pty_start(self: &Arc<Self>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
     let project = self.state.lock().unwrap().project(name)?.clone();
+    // A one-shot restart prompt, for a local project's agent (see prompt.rs).
+    let restart_prompt = match (&project.command, &project.host) {
+      (Some(_), None) => prompt::take(&self.config.prompts_dir(), name, SystemTime::now(), prompt::boot_time()),
+      _ => None,
+    };
     let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
     let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
     let mut cmd = CommandBuilder::new_default_prog();
@@ -369,12 +446,17 @@ impl Daemon {
     cmd.env("MISO_PROJECT", &project.name);
     cmd.env("MISO_STATE", self.config.state_path());
     cmd.env("MISO_API", self.config.api());
+    if let Some(p) = &restart_prompt {
+      cmd.env("MISO_PROMPT", p);
+      eprintln!("misod: starting {name}'s agent with its restart prompt");
+    }
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     if let Some(c) = &project.command {
-      let _ = writer.write_all(format!("{c}\r").as_bytes());
+      let line = prompt::command_line(c, restart_prompt.is_some());
+      let _ = writer.write_all(format!("{line}\r").as_bytes());
     }
     let generation = {
       let mut g = self.next_generation.lock().unwrap();
@@ -418,8 +500,18 @@ impl Daemon {
           let _ = p.child.wait();
         }
       }
+      let current = !ptys.contains_key(&*name);
       drop(ptys);
       eprintln!("misod: terminal for {name} ended");
+      if current {
+        // no terminal, so no agent
+        let _ = d.update(|st| {
+          if let Ok(p) = st.project_mut(&name) {
+            p.status = "unknown".into();
+          }
+          Ok(())
+        });
+      }
       let _ = d.events.send(Event::PtyExit { project: name });
     });
     Ok(())

@@ -106,6 +106,13 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
       d.project_select(need("name")?)?;
       Ok(ok)
     }
+    "/project_set" => {
+      if !q.contains_key("command") {
+        return Err("nothing to set (command=...)".into());
+      }
+      d.project_set(&q.get("name").cloned().map_or_else(project, Ok)?, q.get("command").map(String::as_str))?;
+      Ok(ok)
+    }
     "/status" => {
       d.set_status(&project()?, need("status")?)?;
       Ok(ok)
@@ -211,6 +218,15 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
       Ok(None)
     }
     "project_add" => d.project_add(s("name")?, opt("path"), opt("host"), opt("command")).map(|_| None),
+    "project_set" => {
+      // command: a string, or null/"" for none (just the shell)
+      let command = match m.get("command") {
+        None => return Err("nothing to set (command)".into()),
+        Some(Value::Null) => Some(""),
+        Some(c) => Some(c.as_str().ok_or("command must be a string or null")?),
+      };
+      d.project_set(s("name")?, command).map(|_| None)
+    }
     "project_select" => d.project_select(s("name")?).map(|_| None),
     "project_close" => d.project_close(s("name")?).map(|_| None),
     "project_move" => d.project_move(s("name")?, n("to")? as usize).map(|_| None),

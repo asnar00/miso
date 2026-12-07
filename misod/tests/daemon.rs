@@ -27,9 +27,14 @@ impl Drop for Misod {
 }
 
 fn start(home: &Path, port: u16) -> Misod {
+  start_with(home, port, &[])
+}
+
+fn start_with(home: &Path, port: u16, env: &[(&str, &str)]) -> Misod {
   let child = Command::new(env!("CARGO_BIN_EXE_misod"))
     .env("MISO_HOME", home)
     .env("MISO_PORT", port.to_string())
+    .envs(env.iter().copied())
     .stderr(Stdio::null())
     .spawn()
     .unwrap();
@@ -122,7 +127,7 @@ async fn daemon_end_to_end() {
   send(&mut ws, json!({ "t": "project_add", "name": "t", "path": "/no/such/folder" })).await;
   let e = until(&mut ws, |v| (v["t"] == "error").then(|| v["message"].clone())).await;
   assert!(e.as_str().unwrap().contains("no folder"), "{e}");
-  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap() })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap(), "command": "" })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "t").then_some(())).await;
 
   // terminal: open, type, see output
@@ -213,4 +218,88 @@ async fn daemon_end_to_end() {
   let mut ws = connect(port).await;
   send(&mut ws, json!({ "t": "project_close", "name": "t" })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().is_empty()).then_some(())).await;
+}
+
+/// Terminal output for `project` until it contains `want`.
+async fn output_until(ws: &mut Ws, project: &str, want: &str) -> String {
+  let mut out = String::new();
+  until(ws, |v| {
+    if (v["t"] == "pty" || v["t"] == "pty_replay") && v["project"] == project {
+      out += &b64(&v["data"]);
+    }
+    out.contains(want).then_some(())
+  })
+  .await;
+  out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_prompts_and_statuses() {
+  let home = scratch("home2");
+  let folder = scratch("proj2");
+  // a stand-in for claude that only prints its arguments (never the real one)
+  let bin = scratch("bin2");
+  let fake = bin.join("claude");
+  std::fs::write(&fake, "#!/bin/sh\nprintf 'ARGS[%s]:' \"$#\"; for a in \"$@\"; do printf ' <%s>' \"$a\"; done; echo\n").unwrap();
+  std::os::unix::fs::PermissionsExt::set_mode(&mut std::fs::metadata(&fake).unwrap().permissions(), 0o755);
+  std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+  let fake = fake.to_str().unwrap();
+  let port = free_port();
+  let _m = start_with(&home, port, &[("SHELL", "/bin/sh"), ("HOME", home.to_str().unwrap())]);
+  let mut ws = connect(port).await;
+  let f = folder.to_str().unwrap();
+
+  // new projects get `claude` unless told otherwise; "" means just the shell
+  send(&mut ws, json!({ "t": "project_add", "name": "dflt", "path": f })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "bare", "path": f, "command": "" })).await;
+  let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then(|| v["state"].clone())).await;
+  assert_eq!(st["projects"][0]["command"], "claude");
+  assert_eq!(st["projects"][1]["command"], Value::Null);
+  // settable over HTTP and the WebSocket
+  ok(port, "/project_set?name=dflt&command=claude%20--model%20x");
+  assert_eq!(get(port, "/project_set?name=dflt").unwrap().0, 400);
+  assert_eq!(get(port, "/project_set?name=nope&command=x").unwrap().0, 400);
+  std::thread::sleep(Duration::from_millis(100));
+  assert_eq!(ok(port, "/state")["projects"][0]["command"], "claude --model x");
+  send(&mut ws, json!({ "t": "project_set", "name": "dflt", "command": null })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"][0]["command"].is_null()).then_some(())).await;
+  send(&mut ws, json!({ "t": "project_close", "name": "dflt" })).await;
+  send(&mut ws, json!({ "t": "project_close", "name": "bare" })).await;
+
+  // a fresh restart prompt: passed to the agent once (continuing), then deleted
+  let prompts = home.join("prompts");
+  std::fs::create_dir_all(&prompts).unwrap();
+  let text = "Don't `rm` $HOME; say \"hi\"";
+  std::fs::write(prompts.join("p"), text).unwrap();
+  std::fs::write(prompts.join("ready"), "").unwrap();
+  send(&mut ws, json!({ "t": "project_add", "name": "p", "path": f, "command": format!("{fake} --flag") })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "p").then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_open", "project": "p", "cols": 200, "rows": 24 })).await;
+  output_until(&mut ws, "p", &format!("ARGS[3]: <--continue> <--flag> <{text}>")).await;
+  assert!(!prompts.join("p").exists());
+
+  // a stale one (over 30 minutes old) is deleted, not used
+  let old = prompts.join("q");
+  std::fs::write(&old, "stale").unwrap();
+  std::fs::File::options().write(true).open(&old).unwrap()
+    .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() - Duration::from_secs(31 * 60)))
+    .unwrap();
+  send(&mut ws, json!({ "t": "project_add", "name": "q", "path": f, "command": format!("{fake} --flag") })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "q").then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_open", "project": "q", "cols": 200, "rows": 24 })).await;
+  output_until(&mut ws, "q", "ARGS[1]: <--flag>").await;
+  assert!(!old.exists());
+
+  // statuses: set by the hook's endpoint; the terminal ending clears it
+  send(&mut ws, json!({ "t": "project_add", "name": "x", "path": f, "command": "exit" })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "x").then_some(())).await;
+  for s in ["working", "waiting", "idle", "unknown", "waiting"] {
+    ok(port, &format!("/status?project=x&status={s}"));
+  }
+  assert_eq!(get(port, "/status?project=x&status=busy").unwrap().0, 400);
+  assert_eq!(get(port, "/status?project=nope&status=idle").unwrap().0, 400);
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"][2]["status"] == "waiting").then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_open", "project": "x", "cols": 80, "rows": 24 })).await;
+  until(&mut ws, |v| (v["t"] == "pty_exit" && v["project"] == "x").then_some(())).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"][2]["status"] == "unknown").then_some(())).await;
 }

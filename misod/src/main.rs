@@ -8,6 +8,7 @@
 //! $MISO_HOME/misod.log).
 
 mod daemon;
+mod prompt;
 mod server;
 mod state;
 
