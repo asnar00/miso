@@ -8,7 +8,7 @@ use axum::{
     ws::{Message, WebSocket, WebSocketUpgrade},
     Query, State as AxState,
   },
-  http::{StatusCode, Uri},
+  http::{HeaderMap, StatusCode, Uri},
   response::{IntoResponse, Response},
   routing::get,
   Json, Router,
@@ -29,9 +29,33 @@ pub fn router(d: D) -> Router {
   Router::new().route("/ws", get(ws)).fallback(get(http)).with_state(d)
 }
 
+/// Web pages can reach 127.0.0.1 too (any site open in any browser), and a WebSocket
+/// here can type into a terminal. Browsers always say where a request comes from, so
+/// only requests from miso's own interface, or with no Origin (curl, scripts, agents),
+/// are served.
+fn origin_allowed(headers: &HeaderMap) -> bool {
+  match headers.get("origin").map(|o| o.to_str().unwrap_or("")) {
+    None => true,
+    Some(o) => matches!(o, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"),
+  }
+}
+
+fn forbidden(headers: &HeaderMap) -> Response {
+  eprintln!("misod: refused a request from origin {:?}", headers.get("origin"));
+  (StatusCode::FORBIDDEN, Json(json!({ "error": "origin not allowed" }))).into_response()
+}
+
 // ---------------------------------------------------------------- HTTP
 
-async fn http(AxState(d): AxState<D>, uri: Uri, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn http(
+  AxState(d): AxState<D>,
+  headers: HeaderMap,
+  uri: Uri,
+  Query(q): Query<HashMap<String, String>>,
+) -> Response {
+  if !origin_allowed(&headers) {
+    return forbidden(&headers);
+  }
   match api(&d, uri.path(), &q) {
     Ok(v) => Json(v).into_response(),
     Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -94,7 +118,10 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
 
 // ---------------------------------------------------------------- WebSocket
 
-async fn ws(AxState(d): AxState<D>, up: WebSocketUpgrade) -> Response {
+async fn ws(AxState(d): AxState<D>, headers: HeaderMap, up: WebSocketUpgrade) -> Response {
+  if !origin_allowed(&headers) {
+    return forbidden(&headers);
+  }
   up.max_message_size(16 << 20).on_upgrade(move |socket| connection(d, socket))
 }
 

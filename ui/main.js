@@ -1,6 +1,9 @@
 // miso's interface: project tabs, the selected project's terminal, its browser tabs.
-// The browser pages themselves are separate Chromium webviews that the Rust side
-// positions over #browser; this page only reports where #browser is.
+// misod (the session daemon) owns the projects, tabs and terminals; this page talks to
+// it over a WebSocket (design/misod.md) and renders its state. The browser pages are
+// separate Chromium webviews owned by the app, which positions them over #browser;
+// this page tells the app which tabs exist, which one shows and where #browser is,
+// and forwards the pages' events to misod.
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -9,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 const terms = {}; // project name -> { term, fit, el, ready }
 let newTabMode = false;
+let pendingProject = null; // name of a project being added from the popup
 
 // ------------------------------------------------------------------ punycode
 // URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
@@ -55,6 +59,76 @@ function prettyUrl(url) {
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const current = () => state && state.projects.find((p) => p.name === state.active);
 
+// ------------------------------------------------------------------ misod
+
+let ws = null;
+let retry = 250;
+let offlineTimer = null;
+
+function send(msg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function connect(port) {
+  ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  ws.onopen = () => {
+    retry = 250;
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+    $("offline").hidden = true;
+    // terminals are attached per connection: reattach (and replay) the ones we have
+    for (const [name, t] of Object.entries(terms)) {
+      t.ready = false;
+      send({ t: "pty_open", project: name, cols: t.term.cols, rows: t.term.rows });
+    }
+  };
+  ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+  ws.onclose = () => {
+    ws = null;
+    // only say so if it lasts
+    if (!offlineTimer) offlineTimer = setTimeout(() => ($("offline").hidden = false), 1500);
+    setTimeout(() => connect(port), retry);
+    retry = Math.min(retry * 2, 5000);
+  };
+}
+
+function onMessage(m) {
+  if (m.t === "state") {
+    state = m.state;
+    if (pendingProject && state.projects.some((p) => p.name === pendingProject)) {
+      pendingProject = null;
+      closePopup();
+    }
+    render();
+  } else if (m.t === "pty") {
+    const t = terms[m.project];
+    if (t && t.ready) t.term.write(b64(m.data));
+  } else if (m.t === "pty_replay") {
+    const t = terms[m.project];
+    if (!t) return;
+    t.term.reset();
+    t.term.write(b64(m.data));
+    t.ready = true;
+  } else if (m.t === "pty_exit") {
+    ptyExit(m.project);
+  } else if (m.t === "cmd") {
+    invoke("webview_action", { id: m.tab, op: m.op, url: m.url ?? null }).catch(() => {});
+  } else if (m.t === "error") {
+    if (m.op === "project_add" && pendingProject) {
+      pendingProject = null;
+      $("popup-error").textContent = m.message;
+    } else console.warn("misod:", m.message);
+  }
+}
+
+// page events from the webviews, and the window's frame, go to misod
+listen("tab-page", (e) => send({ t: "tab_update", ...e.payload }));
+let frameTimer = null;
+listen("window-frame", (e) => {
+  clearTimeout(frameTimer);
+  frameTimer = setTimeout(() => send({ t: "set_window", window: e.payload }), 200);
+});
+
 // ------------------------------------------------------------------ terminals
 
 function ensureTerm(name) {
@@ -75,35 +149,25 @@ function ensureTerm(name) {
   term.open(el);
   const t = { term, fit, el, ready: false };
   terms[name] = t;
-  term.onData((data) => invoke("pty_write", { project: name, data }).catch(() => {}));
-  term.onResize(({ cols, rows }) => invoke("pty_resize", { project: name, cols, rows }));
-  fit.fit();
-  invoke("pty_open", { project: name, cols: term.cols, rows: term.rows }).then((sb) => {
-    term.write(b64(sb));
-    t.ready = true;
+  term.onData((data) => {
+    if (t.ready) send({ t: "pty_write", project: name, data });
   });
+  term.onResize(({ cols, rows }) => send({ t: "pty_resize", project: name, cols, rows }));
+  fit.fit();
+  send({ t: "pty_open", project: name, cols: term.cols, rows: term.rows });
   return t;
 }
 
-listen("pty", (e) => {
-  const t = terms[e.payload.project];
-  if (t && t.ready) t.term.write(b64(e.payload.data));
-});
-
-listen("pty-exit", (e) => {
-  const t = terms[e.payload.project];
+function ptyExit(name) {
+  const t = terms[name];
   if (!t) return;
   t.term.write("\r\n\x1b[2m[process ended; press Enter to restart]\x1b[0m\r\n");
   t.ready = false;
   const sub = t.term.onData(() => {
     sub.dispose();
-    t.term.reset();
-    invoke("pty_open", { project: e.payload.project, cols: t.term.cols, rows: t.term.rows }).then((sb) => {
-      t.term.write(b64(sb));
-      t.ready = true;
-    });
+    send({ t: "pty_open", project: name, cols: t.term.cols, rows: t.term.rows });
   });
-});
+}
 
 function showTerm() {
   const p = current();
@@ -134,6 +198,16 @@ function reportBounds() {
   invoke("set_browser_bounds", { x: r.left, y: r.top, w: r.width, h: r.height });
 }
 
+// One webview per tab in misod's state; only the selected project's selected tab
+// shows, and nothing while the popup is open (the page would cover it).
+function syncViews() {
+  if (!state) return;
+  const tabs = state.projects.flatMap((p) => p.tabs.map((t) => ({ id: t.id, url: t.url })));
+  const p = current();
+  const visible = $("popup").hidden && p && p.tabs.some((t) => t.id === p.active_tab) ? p.active_tab : null;
+  invoke("webviews_sync", { tabs, visible });
+}
+
 new ResizeObserver(() => {
   reportBounds();
   const p = current();
@@ -145,6 +219,7 @@ new ResizeObserver(() => {
 const split = $("split");
 let dragFrac = null;
 split.addEventListener("pointerdown", (e) => {
+  if (!state) return;
   e.preventDefault();
   split.setPointerCapture(e.pointerId);
   split.classList.add("active");
@@ -160,7 +235,7 @@ const endDrag = (e) => {
   split.releasePointerCapture(e.pointerId);
   split.classList.remove("active");
   state.split = dragFrac;
-  invoke("set_split", { split: dragFrac });
+  send({ t: "set_split", split: dragFrac });
   dragFrac = null;
 };
 split.addEventListener("pointerup", endDrag);
@@ -201,9 +276,9 @@ function renderProjects() {
       label: p.name,
       title: p.path,
       active: p.name === state.active,
-      onSelect: () => invoke("project_select", { name: p.name }),
+      onSelect: () => send({ t: "project_select", name: p.name }),
       onClose: () => {
-        if (confirm(`Close ${p.name}? Its terminal will be ended.`)) invoke("project_close", { name: p.name });
+        if (confirm(`Close ${p.name}? Its terminal will be ended.`)) send({ t: "project_close", name: p.name });
       },
     });
     el.draggable = true;
@@ -215,7 +290,7 @@ function renderProjects() {
     el.addEventListener("dragover", (e) => e.preventDefault());
     el.addEventListener("drop", (e) => {
       e.preventDefault();
-      invoke("project_move", { name: e.dataTransfer.getData("text/plain"), to: i });
+      send({ t: "project_move", name: e.dataTransfer.getData("text/plain"), to: i });
     });
     box.appendChild(el);
   });
@@ -233,22 +308,23 @@ function renderTabs() {
         title: prettyUrl(t.url),
         active: t.id === p.active_tab,
         dot: t.loading,
-        onSelect: () => invoke("tab_activate", { project: p.name, id: t.id }),
-        onClose: () => invoke("tab_remove", { project: p.name, id: t.id }),
+        onSelect: () => send({ t: "tab_select", project: p.name, id: t.id }),
+        onClose: () => send({ t: "tab_close", project: p.name, id: t.id }),
       })
     );
   }
   $("empty").style.display = tabs.length ? "none" : "";
   for (const b of ["back", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
-  const active = tabs.find((t) => t.id === p.active_tab);
+  const active = p && tabs.find((t) => t.id === p.active_tab);
   if (document.activeElement !== $("url")) $("url").value = active ? prettyUrl(active.url) : "";
 }
 
 function render() {
-  applySplit(state.split);
+  if (dragFrac === null) applySplit(state.split);
   renderProjects();
   renderTabs();
   showTerm();
+  syncViews();
   reportBounds();
 }
 
@@ -257,6 +333,10 @@ function render() {
 const activeTab = () => {
   const p = current();
   return p && p.tabs.find((t) => t.id === p.active_tab);
+};
+const tabAction = (op) => {
+  const t = activeTab();
+  if (t) send({ t: "tab_action", id: t.id, op });
 };
 
 $("url").addEventListener("keydown", (e) => {
@@ -267,10 +347,11 @@ $("url").addEventListener("keydown", (e) => {
   }
   if (e.key !== "Enter" || !$("url").value.trim()) return;
   const p = current();
+  if (!p) return;
   const t = activeTab();
   const url = $("url").value;
-  if (t && !newTabMode) invoke("tab_go", { id: t.id, url });
-  else invoke("tab_new", { project: p.name, url });
+  if (t && !newTabMode) send({ t: "tab_action", id: t.id, op: "navigate", url });
+  else send({ t: "tab_new", project: p.name, url });
   newTabMode = false;
   $("url").blur();
 });
@@ -282,18 +363,14 @@ function newTab() {
   $("url").focus();
 }
 $("add-tab").addEventListener("click", newTab);
-for (const action of ["back", "reload"]) {
-  $(action).addEventListener("click", () => {
-    const t = activeTab();
-    if (t) invoke("tab_history", { id: t.id, action });
-  });
-}
+for (const op of ["back", "reload"]) $(op).addEventListener("click", () => tabAction(op));
 
 // "+" opens a small popup: a project name (~/projects/<name>) or a path.
 function closePopup() {
   if ($("popup").hidden) return;
   $("popup").hidden = true;
-  invoke("set_browser_hidden", { hidden: false });
+  pendingProject = null;
+  syncViews();
 }
 $("add-project").addEventListener("click", () => {
   if (!$("popup").hidden) return closePopup();
@@ -301,7 +378,7 @@ $("add-project").addEventListener("click", () => {
   $("popup").style.left = `${Math.min(r.left, window.innerWidth - 310)}px`;
   $("popup").hidden = false;
   $("popup-error").textContent = $("project-spec").value = "";
-  invoke("set_browser_hidden", { hidden: true }); // the page would cover the popup
+  syncViews(); // hides the page, which would cover the popup
   $("project-spec").focus();
 });
 $("project-spec").addEventListener("blur", closePopup);
@@ -312,17 +389,17 @@ $("project-spec").addEventListener("keydown", (e) => {
   if (!spec) return;
   const isPath = spec.includes("/") || spec.startsWith("~");
   const name = isPath ? spec.replace(/\/+$/, "").split("/").pop() : spec;
-  invoke("project_add", { name, path: isPath ? spec : null, command: null })
-    .then(closePopup)
-    .catch((err) => ($("popup-error").textContent = err));
+  $("popup-error").textContent = "";
+  if (!ws) return ($("popup-error").textContent = "misod isn't answering");
+  pendingProject = name;
+  send({ t: "project_add", name, path: isPath ? spec : null });
 });
 
 window.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key === "t") { e.preventDefault(); newTab(); }
   if (mod && e.key === "l") { e.preventDefault(); newTabMode = false; $("url").focus(); }
-  const t = activeTab();
-  const act = (a) => { e.preventDefault(); if (t) invoke("tab_history", { id: t.id, action: a }); };
+  const act = (op) => { e.preventDefault(); tabAction(op); };
   if (mod && e.key === "[") act("back");
   if (mod && e.key === "]") act("forward");
   if (mod && e.key === "r") act("reload");
@@ -331,11 +408,4 @@ window.addEventListener("keydown", (e) => {
 
 // ------------------------------------------------------------------ start
 
-listen("state", (e) => {
-  state = e.payload;
-  render();
-});
-invoke("get_state").then((s) => {
-  state = s;
-  render();
-});
+invoke("config").then((cfg) => connect(cfg.port));

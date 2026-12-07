@@ -194,6 +194,14 @@ async fn daemon_end_to_end() {
   assert_eq!(st["projects"][0]["tabs"][0]["url"], "https://example.org/");
   assert_eq!(st["future"]["x"], 1);
 
+  // web pages can't connect
+  let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+    format!("ws://127.0.0.1:{port}/ws"),
+  )
+  .unwrap();
+  req.headers_mut().insert("origin", "https://evil.example".parse().unwrap());
+  assert!(connect_async(req).await.is_err());
+
   // closing a project ends its terminal
   let mut ws = connect(port).await;
   send(&mut ws, json!({ "t": "project_close", "name": "t" })).await;

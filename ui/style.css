@@ -24,6 +24,7 @@ input:focus { border-color: var(--accent); }
 #popup input { width: 280px; }
 #popup-error { color: #e87060; font-size: 12px; margin-top: 4px; }
 #popup-error:empty { display: none; }
+#offline { margin-left: auto; color: var(--accent); font-size: 12px; }
 .nav-btn-hidden { visibility: hidden; }
 
 .tab { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 6px; background: var(--tab); color: var(--quiet);
