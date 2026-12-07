@@ -11,6 +11,9 @@
 //! On startup the app starts misod (detached, so it outlives the window) if it isn't
 //! answering on 127.0.0.1:$MISO_PORT.
 
+mod menu;
+mod pages;
+
 use serde::{Deserialize, Serialize};
 use std::{
   collections::HashMap,
@@ -203,6 +206,7 @@ fn create_webview(app: &AppHandle, id: u64, url: &str) -> Result<Webview, String
     .on_document_title_changed(move |_wv, title| {
       let _ = a2.emit_to("ui", "tab-page", serde_json::json!({ "id": id, "title": title }));
     });
+  let builder = pages::attach(builder, app, id);
   let wv = window.add_child(builder).map_err(|e| e.to_string())?;
   let _ = wv.hide();
   Ok(wv)
@@ -269,6 +273,19 @@ async fn webview_action(app: AppHandle, id: u64, op: String, url: Option<String>
   .map_err(|e| e.to_string())
 }
 
+/// Give the keyboard to a tab's page (`id`), or to the interface (no `id`).
+#[tauri::command]
+async fn focus_view(app: AppHandle, id: Option<u64>) -> Result<(), String> {
+  match id {
+    Some(id) => {
+      let wv = miso(&app).views.lock().unwrap().webviews.get(&id).cloned().ok_or(format!("no tab {id}"))?;
+      wv.set_focus()
+    }
+    None => app.get_webview("ui").ok_or("no interface")?.set_focus(),
+  }
+  .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn set_browser_bounds(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
   let mut v = miso(&app).views.lock().unwrap();
@@ -299,8 +316,9 @@ pub fn run() {
   tauri::Builder::default()
     .runtime(cef)
     .manage(Miso { config: cfg, views: Mutex::new(Views::default()) })
-    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_browser_bounds])
+    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_browser_bounds, focus_view])
     .setup(move |app| {
+      menu::install(app.handle())?;
       let mut wb = WindowBuilder::new(app, "main").title("miso").min_inner_size(600.0, 400.0);
       wb = match frame {
         Some(f) => wb.position(f.x, f.y).inner_size(f.w, f.h),

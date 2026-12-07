@@ -286,6 +286,7 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
       d.tab_update(n("id")?, o("url"), o("title"), m.get("loading").and_then(Value::as_bool)).map(|_| None)
     }
     "set_split" => d.set_split(m.get("split").and_then(Value::as_f64).ok_or("split needed")?).map(|_| None),
+    "set_ui" => d.set_ui(m.get("ui").and_then(Value::as_object).ok_or("ui needed")?).map(|_| None),
     "set_window" => {
       let f: Frame = serde_json::from_value(m.get("window").cloned().ok_or("window needed")?)
         .map_err(|e| format!("bad window: {e}"))?;

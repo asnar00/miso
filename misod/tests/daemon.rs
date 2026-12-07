@@ -171,6 +171,8 @@ async fn daemon_end_to_end() {
   assert_eq!(cmd["op"], "reload");
   send(&mut ws, json!({ "t": "tab_update", "id": id, "title": "Example", "loading": false })).await;
   send(&mut ws, json!({ "t": "set_split", "split": 0.3 })).await;
+  send(&mut ws, json!({ "t": "set_ui", "ui": { "font_size": 15, "gone": 1 } })).await;
+  send(&mut ws, json!({ "t": "set_ui", "ui": { "gone": null, "later": "x" } })).await;
   send(&mut ws, json!({ "t": "set_window", "window": { "x": 1, "y": 2, "w": 800, "h": 600 } })).await;
   ok(port, "/status?status=working");
   assert_eq!(get(port, "/status?status=bogus").unwrap().0, 400);
@@ -187,6 +189,7 @@ async fn daemon_end_to_end() {
   assert_eq!(p["tabs"][0]["title"], "Example");
   assert_eq!(p["tabs"][0]["url"], "https://example.org/");
   assert_eq!(st["split"], 0.3);
+  assert_eq!(st["ui"], json!({ "font_size": 15, "later": "x" }));
   assert_eq!(st["window"]["w"], 800.0);
 
   // the file matches, and survives a restart

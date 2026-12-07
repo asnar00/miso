@@ -68,3 +68,9 @@ input:focus { border-color: var(--accent); }
 #url { flex: 1; margin: 0 4px; user-select: text; }
 #browser { flex: 1; position: relative; background: #fff; }
 #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--quiet); background: var(--bg); }
+
+/* find bar (termx.js) and download note (pages.js) */
+#find { position: absolute; top: 6px; right: 10px; z-index: 5; }
+#find input { width: 200px; background: var(--panel); }
+#find.miss input { border-color: #e87060; }
+#note { color: var(--quiet); font-size: 12px; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }

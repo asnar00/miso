@@ -32,13 +32,18 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
   and `install` (adds it to `~/.claude/settings.json`; test with a copy:
   `hooks/install /tmp/copy.json`).
 - `ui/`: the interface, plain HTML/JS (no build step); talks to misod over the
-  WebSocket and reconnects if misod restarts. xterm.js vendored in `ui/vendor/`.
+  WebSocket and reconnects if misod restarts. `main.js` (state, layout, tabs),
+  `termx.js` (terminal links, find, copy/paste, text size, focus), `keys.js` (shortcuts),
+  `pages.js` (new windows as tabs, download note). xterm.js 6 and its fit, search and
+  web-links addons vendored in `ui/vendor/`.
+- `src-tauri/src/menu.rs`: the macOS menu bar (shortcuts, Edit menu for ⌘C/⌘V);
+  `src-tauri/src/pages.rs`: new windows, downloads and permissions for content pages.
 
 ## Agent-facing
 
 - `$MISO_HOME/state.json` (default `~/.miso`): projects, each with `tabs` (`id`, `url`,
   `title`, `loading`, `paused`, `held`), `active_tab`, `status`, `heavy`, plus `active`,
-  `split`, `window`, `gpu` (`holder`, `tainted`, ...).
+  `split`, `window`, `gpu` (`holder`, `tainted`, ...), `ui`.
 - HTTP API on 127.0.0.1:$MISO_PORT (default 8720): `/state`, `/tabs`, `/open`, `/navigate`,
   `/select`, `/close`, `/reload`, `/project`, `/project_set`, `/status`, `/resume`, `/gpu`,
   `/remote`, `/health` (see design/misod.md).
@@ -60,8 +65,10 @@ the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH
   app. On macOS CEF only runs from inside an .app bundle, so plain `cargo run` won't work.
   Rebuilding the app leaves misod and its terminals running. A changed misod only takes
   effect when misod restarts (`kill $(cat $MISO_HOME/misod.pid)`; the terminals end).
-- `cargo tauri build`: release bundle in `target/release/bundle/` (misod is not bundled
-  yet; the app looks for it next to its executable, in `target/`, then on PATH).
+- `cargo tauri build`: release bundle, `target/release/bundle/macos/miso.app`, with misod
+  in `Contents/MacOS/` (built by `beforeBuildCommand`, copied by `src-tauri/build.rs` to
+  `src-tauri/binaries/` for `bundle.externalBin`). The app looks for misod next to its
+  executable first, then in `target/`, then on PATH.
 - Tests and parallel copies: always set your own `MISO_HOME` and `MISO_PORT`, never the
   defaults (they belong to the copy Ash is running). With its own `MISO_HOME` the app
   also uses its own Chromium profile.
