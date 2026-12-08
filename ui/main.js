@@ -495,7 +495,7 @@ $("project-spec").addEventListener("keydown", (e) => {
   $("popup-error").textContent = "";
   if (!ws) return ($("popup-error").textContent = "misod isn't answering");
   pendingProject = name;
-  send({ t: "project_add", name, path: isPath ? rest : null, host });
+  send({ t: "project_add", name, path: isPath ? rest : null, host, select: true });
 });
 
 // keyboard shortcuts: keys.js

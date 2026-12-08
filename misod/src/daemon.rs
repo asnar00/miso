@@ -175,6 +175,7 @@ impl Daemon {
     path: Option<&str>,
     host: Option<&str>,
     command: Option<&str>,
+    select: bool,
   ) -> Result<(), String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -227,7 +228,11 @@ impl Daemon {
       let mut p = Project::new(name.clone(), path, host, command);
       p.heavy = self.config.gpu.heavy_by_default(&name);
       st.projects.push(p);
-      st.active = Some(name.clone());
+      // Only the + popup selects the new project: an add from an agent or script must not
+      // move the keyboard to a new terminal while Ash is typing elsewhere.
+      if select || st.active.is_none() {
+        st.active = Some(name.clone());
+      }
       Ok(())
     })
   }

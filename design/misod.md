@@ -235,7 +235,7 @@ interface → misod:
 | `pty_open` | `project`, `cols`, `rows` (start the terminal if it isn't running; reply `pty_replay`) |
 | `pty_write` | `project`, `data` (text) |
 | `pty_resize` | `project`, `cols`, `rows` |
-| `project_add` | `name`, `path`?, `host`?, `command`? |
+| `project_add` | `name`, `path`?, `host`?, `command`?, `select`? (true: make it the selected project; only the + popup sends it, so an agent or script adding a project never moves the keyboard. The first project is always selected.) |
 | `project_set` | `name`, `heavy`? (bool), `command`?, `host`? (strings; `""` or null clears; as `/project_set`) |
 | `project_select` / `project_close` | `name` |
 | `project_move` | `name`, `to` |

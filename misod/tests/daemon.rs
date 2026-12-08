@@ -131,7 +131,7 @@ async fn daemon_end_to_end() {
   send(&mut ws, json!({ "t": "project_add", "name": "t", "path": "/no/such/folder" })).await;
   let e = until(&mut ws, |v| (v["t"] == "error").then(|| v["message"].clone())).await;
   assert!(e.as_str().unwrap().contains("no folder"), "{e}");
-  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap(), "command": "" })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap(), "command": "", "select": true })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "t").then_some(())).await;
 
   // terminal: open, type, see output
@@ -262,6 +262,8 @@ async fn commands_prompts_and_statuses() {
   let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then(|| v["state"].clone())).await;
   assert_eq!(st["projects"][0]["command"], "claude");
   assert_eq!(st["projects"][1]["command"], Value::Null);
+  // the first project is selected; a later add without "select" leaves it selected
+  assert_eq!(st["active"], "dflt");
   // settable over HTTP and the WebSocket
   ok(port, "/project_set?name=dflt&command=claude%20--model%20x");
   assert_eq!(get(port, "/project_set?name=dflt").unwrap().0, 400);
@@ -279,7 +281,7 @@ async fn commands_prompts_and_statuses() {
   let text = "Don't `rm` $HOME; say \"hi\"";
   std::fs::write(prompts.join("p"), text).unwrap();
   std::fs::write(prompts.join("ready"), "").unwrap();
-  send(&mut ws, json!({ "t": "project_add", "name": "p", "path": f, "command": format!("{fake} --flag") })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "p", "path": f, "command": format!("{fake} --flag"), "select": true })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "p").then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "p", "cols": 200, "rows": 24 })).await;
   output_until(&mut ws, "p", &format!("ARGS[3]: <--continue> <--flag> <{text}>")).await;
@@ -291,14 +293,14 @@ async fn commands_prompts_and_statuses() {
   std::fs::File::options().write(true).open(&old).unwrap()
     .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now() - Duration::from_secs(31 * 60)))
     .unwrap();
-  send(&mut ws, json!({ "t": "project_add", "name": "q", "path": f, "command": format!("{fake} --flag") })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "q", "path": f, "command": format!("{fake} --flag"), "select": true })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "q").then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "q", "cols": 200, "rows": 24 })).await;
   output_until(&mut ws, "q", "ARGS[2]: <--continue> <--flag>").await;
   assert!(!old.exists());
 
   // statuses: set by the hook's endpoint; the terminal ending clears it
-  send(&mut ws, json!({ "t": "project_add", "name": "x", "path": f, "command": "exit" })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "x", "path": f, "command": "exit", "select": true })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "x").then_some(())).await;
   for s in ["working", "waiting", "idle", "unknown", "waiting"] {
     ok(port, &format!("/status?project=x&status={s}"));

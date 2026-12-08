@@ -254,7 +254,10 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
       d.pty_resize(s("project")?, size("cols")?, size("rows")?);
       Ok(None)
     }
-    "project_add" => d.project_add(s("name")?, opt("path"), opt("host"), opt("command")).map(|_| None),
+    "project_add" => {
+      let select = m.get("select").and_then(Value::as_bool).unwrap_or(false);
+      d.project_add(s("name")?, opt("path"), opt("host"), opt("command"), select).map(|_| None)
+    },
     "project_set" => {
       if !["command", "heavy", "host"].iter().any(|k| m.get(*k).is_some()) {
         return Err("nothing to set (command, heavy, host)".into());
