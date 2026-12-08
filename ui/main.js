@@ -15,7 +15,7 @@ let newTabMode = false;
 let pendingProject = null; // name of a project being added from the popup
 let popupFor = null; // null: the popup adds a project; a name: it edits that project's command
 const lastStatus = {}; // project name -> its status in the previous state
-const flashFrom = {}; // project name -> when it went to "waiting" out of view
+const flashFrom = {}; // project name -> when its question was first shown (keeps the pulse in step)
 
 // ------------------------------------------------------------------ punycode
 // URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
@@ -345,14 +345,11 @@ function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
 }
 
 // The agent's status (from its Claude Code hook and its terminal's title, progress and
-// bell): a turning arc while working, an accent ? while waiting for Ash, a quiet ring
-// when idle, nothing when unknown (no agent). A project out of view that
-// starts waiting also flashes its tab briefly and stays tinted until seen.
-const FLASH_MS = 3000;
+// bell): a turning orange arc while working, a mauve ? while waiting for Ash (the whole
+// button pulsing while it's out of view), a green ring when idle, nothing when unknown
+// (no agent).
 function noteStatuses(next) {
   for (const p of next.projects) {
-    if (p.status === "waiting" && lastStatus[p.name] !== "waiting" && lastStatus[p.name] !== undefined && p.name !== next.active)
-      flashFrom[p.name] = performance.now();
     // an agent starting (no status before): have it redraw at the right size
     if (lastStatus[p.name] === "unknown" && p.status !== "unknown") setTimeout(() => goose(p.name), 500);
     lastStatus[p.name] = p.status;
@@ -385,12 +382,12 @@ function renderProjects() {
         if (confirm(`Close ${p.name}? Its terminal will be ended.`)) send({ t: "project_close", name: p.name });
       },
     });
-    if (p.status === "waiting" && !active) el.classList.add("waiting");
-    if (p.status !== "waiting" || active) delete flashFrom[p.name];
-    if (flashFrom[p.name] !== undefined && performance.now() - flashFrom[p.name] < FLASH_MS) {
-      el.classList.add("flash");
-      phase(el, FLASH_MS, flashFrom[p.name]);
-    }
+    // a question: the whole button pulses (in step across re-renders) until it's selected
+    if (p.status === "waiting") {
+      el.classList.add("asking");
+      if (flashFrom[p.name] === undefined) flashFrom[p.name] = performance.now();
+      if (!active) phase(el, 1200, flashFrom[p.name]);
+    } else delete flashFrom[p.name];
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       openPopup(el, p.name);

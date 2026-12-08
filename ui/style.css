@@ -7,6 +7,10 @@
   --quiet: #8a90a0;
   --accent: #e8b040;
   --border: #2e323c;
+  /* agent status: idle, working, a question (Claude Code's permission colour) */
+  --idle: #4ec46a;
+  --busy: #f0943a;
+  --ask: #b1b9f9;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
@@ -51,20 +55,20 @@ body.no-term #left, body.no-term #split { display: none; }
 .tab .x:hover { opacity: 1; }
 .tab.dragging { opacity: 0.4; }
 .tab .dot { position: absolute; left: 8px; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
-/* agent status on project tabs: working pulses quietly, waiting is a solid accent dot,
-   and a waiting project out of view is tinted (flashing briefly when it starts) */
-/* idle: a quiet ring; working: a turning arc; waiting (a question for Ash): an accent ? */
-.tab .dot.idle { left: 7px; width: 8px; height: 8px; border-radius: 4px; box-sizing: border-box; background: none; border: 1.5px solid var(--quiet); opacity: .6; }
+/* agent status on project tabs: idle, a green ring; working, a turning orange arc; a
+   question for Ash, a mauve ? and the whole button pulsing mauve until it's selected */
+.tab .dot.idle { left: 7px; width: 8px; height: 8px; border-radius: 4px; box-sizing: border-box; background: none; border: 1.5px solid var(--idle); }
 .tab .dot.working { left: 6px; width: 10px; height: 10px; border-radius: 5px; box-sizing: border-box; background: none;
-  border: 1.5px solid rgba(255,255,255,.15); border-top-color: var(--text); animation: spin .9s linear infinite; }
-.tab .dot.waiting { left: 5px; width: 12px; height: 12px; border-radius: 6px; color: #1a1a1a; font: bold 9px/12px -apple-system, sans-serif;
-  text-align: center; box-shadow: 0 0 0 2px rgba(232,176,64,.25); }
+  border: 2px solid rgba(240,148,58,.25); border-top-color: var(--busy); border-right-color: var(--busy); animation: spin .9s linear infinite; }
+.tab .dot.waiting { left: 5px; width: 12px; height: 12px; border-radius: 6px; background: var(--ask); color: #1a1a2a;
+  font: bold 9px/12px -apple-system, sans-serif; text-align: center; }
 .tab .dot.waiting::after { content: "?"; }
-.tab.waiting { background: #3a3220; color: var(--text); }
-.tab.flash { animation: flash 1s ease-in-out 3; }
+.tab.active.asking { background: #3a3d5c; color: var(--text); }
+.tab.asking:not(.active) { color: #fff; animation: ask 1.2s ease-in-out infinite; }
+.tab.asking:not(.active) .dot.waiting { background: #fff; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
-@keyframes flash { 0%, 100% { background: #3a3220; } 50% { background: #6a5424; } }
+@keyframes ask { 0%, 100% { background: #3a3d5c; } 50% { background: #7f86c8; } }
 
 #main { position: absolute; top: 36px; bottom: 0; left: 0; right: 0; display: flex; }
 #left { position: relative; background: #000; min-width: 120px; }
