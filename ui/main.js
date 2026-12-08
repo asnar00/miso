@@ -153,6 +153,9 @@ function ensureTerm(name) {
     fontSize: fontSize(), // termx.js
     scrollback: 10000,
     cursorBlink: true,
+    // a solid block even when the terminal doesn't have the keyboard (Ash prefers it to
+    // xterm's outline)
+    cursorInactiveStyle: "block",
     macOptionIsMeta: true,
     theme: { background: "#000000" },
   });
