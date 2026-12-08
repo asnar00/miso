@@ -1,0 +1,37 @@
+#!/bin/sh
+# Make the local code-signing identity "miso local" in the login keychain, if it isn't
+# there: a self-signed certificate (10 years) for signing miso's builds
+# (bundle.macOS.signingIdentity in src-tauri/tauri.conf.json). With a lasting identity
+# macOS sees every build as the same app, so Keychain's "Always Allow" (Chromium's
+# "Chromium Safe Storage" item) holds across rebuilds. Ad-hoc builds change identity
+# with every build. The certificate never leaves this Mac and isn't a trusted root.
+set -e
+NAME="miso local"
+KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
+if security find-certificate -c "$NAME" "$KEYCHAIN" >/dev/null 2>&1; then
+  echo "$NAME: already in the login keychain"
+  exit 0
+fi
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cat > "$dir/cert.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $NAME
+[ext]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+EOF
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$dir/cert.cnf" \
+  -keyout "$dir/key.pem" -out "$dir/cert.pem" 2>/dev/null
+pass=$(openssl rand -hex 16)
+# -legacy: the PKCS#12 encryption macOS's security tool can read
+openssl pkcs12 -export -legacy -inkey "$dir/key.pem" -in "$dir/cert.pem" -name "$NAME" \
+  -out "$dir/id.p12" -passout "pass:$pass"
+# codesign may use the key without asking
+security import "$dir/id.p12" -k "$KEYCHAIN" -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
+echo "$NAME: made"

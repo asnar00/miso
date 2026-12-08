@@ -56,6 +56,39 @@ function termExtras(name, t) {
   });
 }
 
+// Text replacements (macOS Keyboard > Text Replacements, e.g. n00b → nøøb), as macOS
+// does them in text fields: typing a space, return, tab or punctuation right after a
+// whole word that is a shortcut erases the word (DELs) and types its phrase first.
+// Each terminal remembers the word being typed; anything but plain typing and
+// backspace (arrows, pastes, control keys) forgets it.
+let replacements = new Map();
+function loadReplacements() {
+  invoke("text_replacements").then((r) => (replacements = new Map(r))).catch(() => {});
+}
+loadReplacements();
+window.addEventListener("focus", loadReplacements); // picks up changes made in Settings
+
+function replaceText(t, data) {
+  const word = t.word || "";
+  t.word = "";
+  if (data === "\x7f") {
+    t.word = [...word].slice(0, -1).join("");
+    return data;
+  }
+  // a single typed character (one code point; data from a paste or a key sequence isn't)
+  if ([...data].length !== 1 || data < " ") {
+    if (data !== "\r" && data !== "\t") return data;
+  }
+  if (/[\s.,;:!?)\]}"']/.test(data)) {
+    const phrase = word && replacements.get(word);
+    if (/\S/.test(data)) t.word = ""; // punctuation ends the word too
+    if (phrase) return "\x7f".repeat([...word].length) + phrase + data;
+    return data;
+  }
+  t.word = (word + data).slice(-64);
+  return data;
+}
+
 // Give the keyboard to the selected project's terminal (and the interface's webview
 // to the keyboard, in case a page had it).
 function focusTerm() {

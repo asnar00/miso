@@ -69,6 +69,9 @@ the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH
   app. On macOS CEF only runs from inside an .app bundle, so plain `cargo run` won't work.
   Rebuilding the app leaves misod and its terminals running. A changed misod only takes
   effect when misod restarts (`kill $(cat $MISO_HOME/misod.pid)`; the terminals end).
+- Builds are signed with the local identity "miso local" (`bundle.macOS.signingIdentity`),
+  so macOS sees every build as the same app and Keychain's "Always Allow" for Chromium's
+  Safe Storage holds across rebuilds. `scripts/make-signing-cert` makes it (once per Mac).
 - `cargo tauri build`: release bundle, `target/release/bundle/macos/miso.app`, with misod
   in `Contents/MacOS/` (built by `beforeBuildCommand`, copied by `src-tauri/build.rs` to
   `src-tauri/binaries/` for `bundle.externalBin`). The app looks for misod next to its

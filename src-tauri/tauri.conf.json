@@ -29,6 +29,9 @@
     ],
     "externalBin": [
       "binaries/misod"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "miso local"
+    }
   }
 }

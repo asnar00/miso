@@ -221,6 +221,38 @@ async fn config(app: AppHandle) -> Config {
   c
 }
 
+/// The system's text replacements (macOS: Keyboard > Text Replacements), as
+/// [shortcut, phrase] pairs, for the terminal to apply as Ash types (termx.js): the
+/// terminal isn't a text field, so macOS doesn't. Read through `defaults`, which sees
+/// changes not yet written to disk.
+#[tauri::command]
+async fn text_replacements() -> Vec<(String, String)> {
+  #[cfg(target_os = "macos")]
+  {
+    let Ok(out) = std::process::Command::new("/usr/bin/defaults").args(["export", "-g", "-"]).output() else {
+      return vec![];
+    };
+    let Ok(plist::Value::Dictionary(d)) = plist::from_bytes::<plist::Value>(&out.stdout) else {
+      return vec![];
+    };
+    let Some(items) = d.get("NSUserDictionaryReplacementItems").and_then(|v| v.as_array()) else {
+      return vec![];
+    };
+    items
+      .iter()
+      .filter_map(|i| {
+        let i = i.as_dictionary()?;
+        let on = i.get("on").map_or(true, |v| v.as_boolean().unwrap_or_else(|| v.as_signed_integer().unwrap_or(1) != 0));
+        let from = i.get("replace")?.as_string()?.to_string();
+        let to = i.get("with")?.as_string()?.to_string();
+        (on && !from.is_empty() && from != to).then_some((from, to))
+      })
+      .collect()
+  }
+  #[cfg(not(target_os = "macos"))]
+  vec![]
+}
+
 #[derive(Deserialize)]
 struct TabSpec {
   id: u64,
@@ -316,7 +348,7 @@ pub fn run() {
   tauri::Builder::default()
     .runtime(cef)
     .manage(Miso { config: cfg, views: Mutex::new(Views::default()) })
-    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_browser_bounds, focus_view])
+    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_browser_bounds, focus_view, text_replacements])
     .setup(move |app| {
       menu::install(app.handle())?;
       let mut wb = WindowBuilder::new(app, "main").title("miso").min_inner_size(600.0, 400.0);

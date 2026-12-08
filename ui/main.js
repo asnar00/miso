@@ -158,7 +158,7 @@ function ensureTerm(name) {
   terms[name] = t;
   termExtras(name, t); // termx.js: links, find, copy/paste
   term.onData((data) => {
-    if (t.ready) send({ t: "pty_write", project: name, data });
+    if (t.ready) send({ t: "pty_write", project: name, data: replaceText(t, data) }); // termx.js
   });
   term.onResize(({ cols, rows }) => send({ t: "pty_resize", project: name, cols, rows }));
   fit.fit();
