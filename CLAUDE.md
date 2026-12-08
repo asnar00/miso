@@ -5,6 +5,10 @@ the iTerm2-hosted miso in `~/projects/mgr/miso/`. One window: projects in tabs a
 top; for the selected project, its agent's terminal on the left and Chromium browser tabs
 on the right, with a draggable split. Design notes: the "Miso as a native app" doc.
 
+**Read `miso.md` first**: the handover (what's deployed, what's pending, Ash's design
+decisions) and the rule that matters most: never restart misod without asking Ash, since
+it ends every miso terminal, yours included.
+
 Why Chromium: on 2026-12-06 ftr's heaviest WebGPU scene hung the GPU through WebKit in
 2–27 s (5 of 5 runs) but ran clean for 305 s in Chrome (ftr/design/reboot-hunt.md, part 4).
 
