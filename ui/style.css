@@ -61,19 +61,23 @@ body.no-term #left, body.no-term #split { display: none; }
 .tab.heavy .label { padding-right: 46px; }
 .tab .dot { position: absolute; left: 8px; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
 /* agent status on project tabs: idle, a green ring; working, a turning orange arc; a
-   question for Ash, a mauve ? and the whole button pulsing mauve until it's selected */
+   question for Ash, a mauve ?. An alert Ash hasn't seen (main.js) flashes the whole
+   button: mauve for a question, green for done */
 .tab .dot.idle { left: 7px; width: 8px; height: 8px; border-radius: 4px; box-sizing: border-box; background: none; border: 1.5px solid var(--idle); }
 .tab .dot.working { left: 6px; width: 10px; height: 10px; border-radius: 5px; box-sizing: border-box; background: none;
   border: 2px solid rgba(240,148,58,.25); border-top-color: var(--busy); border-right-color: var(--busy); animation: spin .9s linear infinite; }
 .tab .dot.waiting { left: 5px; width: 12px; height: 12px; border-radius: 6px; background: var(--ask); color: #1a1a2a;
   font: bold 9px/12px -apple-system, sans-serif; text-align: center; }
 .tab .dot.waiting::after { content: "?"; }
-.tab.active.asking { background: #3a3d5c; color: var(--text); }
-.tab.asking:not(.active) { color: #fff; animation: ask 1.2s ease-in-out infinite; }
-.tab.asking:not(.active) .dot.waiting { background: #fff; }
+.tab.alert-ask, .tab.alert-done { color: #fff; }
+.tab.alert-ask { animation: ask 1.2s ease-in-out infinite; }
+.tab.alert-done { animation: done 1.2s ease-in-out infinite; }
+.tab.alert-ask .dot.waiting { background: #fff; }
+.tab.alert-done .dot.idle { border-color: #fff; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
 @keyframes ask { 0%, 100% { background: #3a3d5c; } 50% { background: #7f86c8; } }
+@keyframes done { 0%, 100% { background: #24402c; } 50% { background: #3e8a52; } }
 
 #main { position: absolute; top: 36px; bottom: 0; left: 0; right: 0; display: flex; }
 #left { position: relative; background: #000; min-width: 120px; }

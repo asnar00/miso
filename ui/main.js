@@ -15,7 +15,9 @@ let newTabMode = false;
 let pendingProject = null; // name of a project being added from the popup
 let popupFor = null; // null: the popup adds a project; a name: it edits that project's command
 const lastStatus = {}; // project name -> its status in the previous state
-const flashFrom = {}; // project name -> when its question was first shown (keeps the pulse in step)
+// project name -> { kind: "ask" | "done", from }: an alert Ash hasn't seen yet (the tab
+// flashes until Ash goes to the project; `from` keeps the flash in step across renders)
+const alerts = {};
 
 // ------------------------------------------------------------------ punycode
 // URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
@@ -347,16 +349,36 @@ function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
 }
 
 // The agent's status (from its Claude Code hook and its terminal's title, progress and
-// bell): a turning orange arc while working, a mauve ? while waiting for Ash (the whole
-// button pulsing while it's out of view), a green ring when idle, nothing when unknown
-// (no agent).
+// bell): a turning orange arc while working, a mauve ? while waiting for Ash, a green
+// ring when idle, nothing when unknown (no agent).
+//
+// Alerts: when an agent asks a question (-> waiting) or finishes (working -> idle), its
+// tab flashes, mauve or green, until Ash goes to the project (selects it with the window
+// in front). Nothing flashes for the project Ash is looking at. Going back to work, or a
+// question withdrawn, ends the alert.
+const seeing = (name, st) => st.active === name && document.hasFocus();
 function noteStatuses(next) {
   for (const p of next.projects) {
+    const was = lastStatus[p.name];
     // an agent starting (no status before): have it redraw at the right size
-    if (lastStatus[p.name] === "unknown" && p.status !== "unknown") setTimeout(() => goose(p.name), 500);
+    if (was === "unknown" && p.status !== "unknown") setTimeout(() => goose(p.name), 500);
+    if (was !== undefined && was !== p.status) {
+      const kind = p.status === "waiting" ? "ask" : p.status === "idle" && was === "working" ? "done" : null;
+      if (kind && !seeing(p.name, next)) alerts[p.name] = { kind, from: performance.now() };
+      else if (!kind) delete alerts[p.name];
+    }
     lastStatus[p.name] = p.status;
   }
+  if (seeing(next.active, next)) delete alerts[next.active];
+  for (const name of Object.keys(alerts)) if (!next.projects.some((p) => p.name === name)) delete alerts[name];
 }
+// coming back to the window counts as seeing the selected project
+window.addEventListener("focus", () => {
+  if (state && alerts[state.active]) {
+    delete alerts[state.active];
+    renderProjects();
+  }
+});
 
 function renderProjects() {
   if (tabDragging) return;
@@ -384,12 +406,11 @@ function renderProjects() {
         if (confirm(`Close ${p.name}? Its terminal will be ended.`)) send({ t: "project_close", name: p.name });
       },
     });
-    // a question: the whole button pulses (in step across re-renders) until it's selected
-    if (p.status === "waiting") {
-      el.classList.add("asking");
-      if (flashFrom[p.name] === undefined) flashFrom[p.name] = performance.now();
-      if (!active) phase(el, 1200, flashFrom[p.name]);
-    } else delete flashFrom[p.name];
+    const alert = alerts[p.name];
+    if (alert) {
+      el.classList.add("alert-" + alert.kind);
+      phase(el, 1200, alert.from);
+    }
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       openPopup(el, p.name);
