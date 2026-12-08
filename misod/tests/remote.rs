@@ -31,7 +31,7 @@ fn start(home: &Path, port: u16, connect: &str) -> Misod {
 
 fn start_with(home: &Path, port: u16, env: &[(&str, &str)]) -> Misod {
   let mut c = Command::new(env!("CARGO_BIN_EXE_misod"));
-  c.env("MISO_HOME", home).env("MISO_PORT", port.to_string()).env_remove("MISO_CONNECT").env("MISO_FALLBACK_HOST", "");
+  c.env("MISO_HOME", home).env("MISO_PORT", port.to_string()).env_remove("MISO_CONNECT").env("MISO_FALLBACK_HOST", "").env("MISO_UPDATE", "");
   for (k, v) in env {
     c.env(k, v);
   }

@@ -10,14 +10,19 @@ use std::{
   collections::{HashMap, HashSet},
   io::{Read, Write},
   path::PathBuf,
-  sync::{Arc, Mutex},
+  sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+  },
   time::{Duration, SystemTime},
 };
 use tokio::sync::{broadcast, Notify};
 
 pub const SCROLLBACK: usize = 512 * 1024;
+/// The longest misod's update (`claude install`) may hold up the agents.
+const UPDATE_LIMIT: Duration = Duration::from_secs(180);
 /// A new project's command unless one is given.
-pub const DEFAULT_COMMAND: &str = "claude";
+pub const DEFAULT_COMMAND: &str = "claude --dangerously-skip-permissions";
 
 /// What every connected interface hears about.
 #[derive(Clone, Debug)]
@@ -82,6 +87,9 @@ pub struct Daemon {
   next_generation: Mutex<u64>,
   /// Terminals waiting (just after a boot) for mgr to write this boot's prompts.
   starting: Mutex<HashSet<String>>,
+  /// The update command (`claude install`) misod runs once when it starts is running:
+  /// local agents start once it's done.
+  updating: AtomicBool,
   /// Each project's last requested terminal size.
   sizes: Mutex<HashMap<String, (u16, u16)>>,
   pub events: broadcast::Sender<Event>,
@@ -126,6 +134,7 @@ impl Daemon {
       scrollback: Mutex::new(HashMap::new()),
       next_generation: Mutex::new(0),
       starting: Mutex::new(HashSet::new()),
+      updating: AtomicBool::new(false),
       sizes: Mutex::new(HashMap::new()),
       events,
       dirty: Notify::new(),
@@ -483,20 +492,85 @@ impl Daemon {
     }
   }
 
-  /// Start the terminal now, or, just after a boot when mgr hasn't yet written this
-  /// boot's restart prompts, once it has (or WAIT has passed), as claude-start does.
+  /// Run the update command (`$MISO_UPDATE`, default `claude install`; empty: none) in
+  /// a login shell, once, as misod starts: every local agent then starts on the latest
+  /// claude. Gives up after UPDATE_LIMIT.
+  pub fn update_agent(self: &Arc<Self>) {
+    let cmd = std::env::var("MISO_UPDATE").unwrap_or_else(|_| "claude install".into());
+    if cmd.trim().is_empty() {
+      return;
+    }
+    self.updating.store(true, Ordering::SeqCst);
+    let d = self.clone();
+    std::thread::spawn(move || {
+      eprintln!("misod: updating: {cmd}");
+      let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+      let child = std::process::Command::new(&shell)
+        .args(["-l", "-c", &cmd])
+        .current_dir(user_home())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+      match child {
+        Err(e) => eprintln!("misod: can't run {cmd}: {e}"),
+        Ok(mut child) => {
+          let t0 = std::time::Instant::now();
+          loop {
+            match child.try_wait() {
+              Ok(Some(status)) => {
+                let out = child.wait_with_output().map(|o| [o.stdout, o.stderr].concat()).unwrap_or_default();
+                let out = String::from_utf8_lossy(&out);
+                for line in out.lines().map(str::trim).filter(|l| !l.is_empty()).take(20) {
+                  eprintln!("misod: update: {line}");
+                }
+                eprintln!("misod: update finished ({status}) in {:.1}s", t0.elapsed().as_secs_f32());
+                break;
+              }
+              Ok(None) if t0.elapsed() > UPDATE_LIMIT => {
+                let _ = child.kill();
+                eprintln!("misod: update took over {}s; going on without it", UPDATE_LIMIT.as_secs());
+                break;
+              }
+              Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+              Err(e) => {
+                eprintln!("misod: update: {e}");
+                break;
+              }
+            }
+          }
+        }
+      }
+      d.updating.store(false, Ordering::SeqCst);
+    });
+  }
+
+  /// Start the terminal now, or, while misod's update runs or just after a boot when
+  /// mgr hasn't yet written this boot's restart prompts, once they're done (or WAIT has
+  /// passed for the prompts), as claude-start does.
   fn pty_begin(self: &Arc<Self>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
     let project = self.state.lock().unwrap().project(name)?.clone();
     self.sizes.lock().unwrap().insert(name.to_string(), (cols, rows));
     let dir = self.config.prompts_dir();
     let boot = prompt::boot_time();
-    if project.command.is_none() || project.host.is_some() || !prompt::should_wait(&dir, SystemTime::now(), boot) {
+    let local_agent = project.command.is_some() && project.host.is_none();
+    let boot_wait = move |d: &Daemon| local_agent && prompt::should_wait(&d.config.prompts_dir(), SystemTime::now(), boot);
+    let update_wait = move |d: &Daemon| local_agent && d.updating.load(Ordering::SeqCst);
+    if !boot_wait(self) && !update_wait(self) {
       return self.pty_start(name, cols, rows);
     }
     self.starting.lock().unwrap().insert(name.to_string());
-    self.output(name, "miso: waiting for mgr's boot agent\u{2026}\r\n".as_bytes());
+    if update_wait(self) {
+      self.output(name, "miso: updating claude\u{2026}\r\n".as_bytes());
+    }
     let (d, name) = (self.clone(), name.to_string());
     std::thread::spawn(move || {
+      while update_wait(&d) {
+        std::thread::sleep(Duration::from_millis(250));
+      }
+      if boot_wait(&d) {
+        d.output(&name, "miso: waiting for mgr's boot agent\u{2026}\r\n".as_bytes());
+      }
       let t0 = std::time::Instant::now();
       while t0.elapsed() < prompt::WAIT && prompt::should_wait(&dir, SystemTime::now(), boot) {
         std::thread::sleep(Duration::from_secs(1));

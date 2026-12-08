@@ -36,6 +36,7 @@ fn start_with(home: &Path, port: u16, env: &[(&str, &str)]) -> Misod {
     .env("MISO_PORT", port.to_string())
     // not this machine's GPU taint or boot holds (tests/gpu.rs covers them)
     .env("MISO_FALLBACK_HOST", "")
+    .env("MISO_UPDATE", "")
     .env("MISO_GPU_CMD", "")
     .env("MISO_BOOT_TIME", "")
     .envs(env.iter().copied())
@@ -256,11 +257,11 @@ async fn commands_prompts_and_statuses() {
   let mut ws = connect(port).await;
   let f = folder.to_str().unwrap();
 
-  // new projects get `claude` unless told otherwise; "" means just the shell
+  // new projects get `claude --dangerously-skip-permissions` unless told otherwise; "" means just the shell
   send(&mut ws, json!({ "t": "project_add", "name": "dflt", "path": f })).await;
   send(&mut ws, json!({ "t": "project_add", "name": "bare", "path": f, "command": "" })).await;
   let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then(|| v["state"].clone())).await;
-  assert_eq!(st["projects"][0]["command"], "claude");
+  assert_eq!(st["projects"][0]["command"], "claude --dangerously-skip-permissions");
   assert_eq!(st["projects"][1]["command"], Value::Null);
   // the first project is selected; a later add without "select" leaves it selected
   assert_eq!(st["active"], "dflt");
@@ -311,4 +312,29 @@ async fn commands_prompts_and_statuses() {
   send(&mut ws, json!({ "t": "pty_open", "project": "x", "cols": 80, "rows": 24 })).await;
   until(&mut ws, |v| (v["t"] == "pty_exit" && v["project"] == "x").then_some(())).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"][2]["status"] == "unknown").then_some(())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_start_after_the_update() {
+  let home = scratch("home-upd");
+  let folder = scratch("proj-upd");
+  let marker = home.join("updated");
+  let update = format!("sleep 1; echo UPDATED > {}", marker.display());
+  let port = free_port();
+  let _m = start_with(&home, port, &[("SHELL", "/bin/sh"), ("HOME", home.to_str().unwrap()), ("MISO_UPDATE", &update)]);
+  let mut ws = connect(port).await;
+  let f = folder.to_str().unwrap();
+  // a local agent's terminal waits for misod's update, then types its command
+  send(&mut ws, json!({ "t": "project_add", "name": "u", "path": f, "command": format!("cat {}", marker.display()) })).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "sh", "path": f, "command": "" })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_open", "project": "u", "cols": 120, "rows": 24 })).await;
+  // a project with no command (just the shell) doesn't wait
+  send(&mut ws, json!({ "t": "pty_open", "project": "sh", "cols": 120, "rows": 24 })).await;
+  output_until(&mut ws, "u", "miso: updating claude").await;
+  assert!(!marker.exists());
+  send(&mut ws, json!({ "t": "pty_write", "project": "sh", "data": "echo SHELL-READY\r" })).await;
+  output_until(&mut ws, "sh", "SHELL-READY\r\n").await;
+  assert!(!marker.exists(), "the plain shell started during the update");
+  output_until(&mut ws, "u", "UPDATED").await;
 }

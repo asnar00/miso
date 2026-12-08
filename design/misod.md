@@ -30,6 +30,7 @@ webviews with no tab are closed; the selected project's selected tab is shown.
 | `MISO_GPU_POLL` | `10` | seconds between taint checks |
 | `MISO_BOOT_TIME` | the system's (`kern.boottime`, `/proc/stat` btime) | boot time in epoch seconds, for boot holds; empty: no boot holds |
 | `MISO_KEEP_LIVE` | mgr's `miso/settings.json` `keep_live`, else `mgr,msg,huddle` | comma-separated projects that start not heavy |
+| `MISO_UPDATE` | `claude install` | run once (`$SHELL -l -c`) when misod starts, before any local agent; empty: none |
 | `SHELL` | the user's | the shell misod starts in each terminal |
 
 Tests and parallel development use their own `MISO_HOME` and `MISO_PORT` (never the
@@ -66,7 +67,7 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
       "name": "mgr",
       "path": "/Users/ash/projects/mgr",
       "host": null,
-      "command": "claude",
+      "command": "claude --dangerously-skip-permissions",
       "heavy": false,
       "status": "idle",
       "tabs": [ { "id": 3, "url": "http://localhost:8700/", "title": "mgr", "loading": false,
@@ -84,8 +85,8 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
   that name if it has one, as the iTerm2 miso does (`MISO_FALLBACK_HOST`, default `mini`;
   empty turns it off).
 - `command`: typed into a new local terminal once it starts (null: just the shell; a
-  remote project's runs on the host). A new project gets `claude` unless `project_add`
-  gives one (`""`: none). Changing it (`project_set`) takes effect the next time the
+  remote project's runs on the host). A new project gets
+  `claude --dangerously-skip-permissions` unless `project_add` gives one (`""`: none). Changing it (`project_set`) takes effect the next time the
   terminal starts. A plain `claude …` command continues the project's last
   conversation when there is one (`claude --continue … || claude …`).
 - `heavy`: GPU-heavy (see GPU rules).
@@ -265,6 +266,13 @@ command; see "Remote projects"). After a restart mgr writes a one-shot prompt pe
 - the file is deleted whether used or not, so a prompt is never replayed;
 - within 10 minutes of the boot, if `ready` hasn't been touched since it, the terminal
   waits (up to 90 s, saying so) for mgr's boot agent before starting.
+
+When misod starts it first runs `MISO_UPDATE` (default `claude install`, which updates
+claude) in a login shell, once, logging its output. Until that finishes (at most 180 s), a
+local project's terminal that has a command waits, saying `miso: updating claude…`; one
+with no command, and remote projects, don't wait. So after a misod restart every agent
+starts on the latest claude and, with a plain `claude …` command, continues where it left
+off.
 
 The prompt goes into the terminal's environment as `MISO_PROMPT` and the typed line refers
 to it, so no quoting or line-length limits apply. For a plain `claude …` command (first

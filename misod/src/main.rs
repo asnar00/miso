@@ -50,6 +50,7 @@ async fn serve() {
   );
 
   let d = Daemon::new(config);
+  d.update_agent();
   tokio::spawn(d.clone().saver());
   tokio::spawn(gpu::poll(d.clone()));
   let app = server::router(d.clone());

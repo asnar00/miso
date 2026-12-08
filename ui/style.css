@@ -37,19 +37,20 @@ input:focus { border-color: var(--accent); }
 .tab.paused .label { opacity: 0.5; font-style: italic; }
 .nav-btn-hidden { visibility: hidden; }
 
-.tab { display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 6px; background: var(--tab); color: var(--quiet);
-  cursor: pointer; white-space: nowrap; max-width: 220px; }
+/* every tab the same width, its name centred; the dot and × sit at the ends */
+.tab { position: relative; display: flex; align-items: center; padding: 4px 0; border-radius: 6px; background: var(--tab); color: var(--quiet);
+  cursor: pointer; white-space: nowrap; flex: 0 1 140px; width: 140px; min-width: 64px; box-sizing: border-box; }
 .tab.active { background: var(--tab-active); color: var(--text); }
-.tab .label { overflow: hidden; text-overflow: ellipsis; }
-.tab .x { padding: 0 4px; opacity: 0; }
+.tab .label { flex: 1; min-width: 0; padding: 0 20px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+.tab .x { position: absolute; right: 4px; padding: 0 4px; opacity: 0; }
 .tab:hover .x, .tab.active .x { opacity: 0.6; }
 .tab .x:hover { opacity: 1; }
 .tab.dragging { opacity: 0.4; }
-.tab .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
+.tab .dot { position: absolute; left: 8px; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
 /* agent status on project tabs: working pulses quietly, waiting is a solid accent dot,
    and a waiting project out of view is tinted (flashing briefly when it starts) */
 .tab .dot.working { background: var(--quiet); animation: pulse 1.6s ease-in-out infinite; }
-.tab .dot.waiting { width: 8px; height: 8px; border-radius: 4px; box-shadow: 0 0 0 2px rgba(232,176,64,.25); }
+.tab .dot.waiting { left: 7px; width: 8px; height: 8px; border-radius: 4px; box-shadow: 0 0 0 2px rgba(232,176,64,.25); }
 .tab.waiting { background: #3a3220; color: var(--text); }
 .tab.flash { animation: flash 1s ease-in-out 3; }
 @keyframes pulse { 0%, 100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
@@ -58,6 +59,8 @@ input:focus { border-color: var(--accent); }
 #main { position: absolute; top: 36px; bottom: 0; left: 0; right: 0; display: flex; }
 #left { position: relative; background: #000; min-width: 120px; }
 .term { position: absolute; inset: 0; padding: 4px 0 0 6px; }
+/* a little lighter than macOS's default smoothing, which thickens the strokes */
+.term .xterm { -webkit-font-smoothing: antialiased; }
 #split { width: 5px; cursor: col-resize; background: var(--border); flex: none; }
 #split:hover, #split.active { background: var(--accent); }
 #right { flex: 1; display: flex; flex-direction: column; min-width: 120px; }

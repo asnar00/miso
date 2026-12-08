@@ -31,6 +31,13 @@ function termExtras(name, t) {
   term.attachCustomKeyEventHandler((e) => {
     // miso's own shortcuts aren't keys for the terminal
     if (shortcutFor(e)) return false;
+    // Ctrl+Enter / Shift+Enter: a newline in claude's prompt (ESC CR, as Alt+Enter), not
+    // a submit; xterm.js would send a plain CR for both.
+    if (e.key === "Enter" && (e.ctrlKey || e.shiftKey) && !e.metaKey && !e.altKey) {
+      if (e.type === "keydown") term.input("\x1b\r");
+      e.preventDefault();
+      return false;
+    }
     // On macOS ⌘C/⌘V reach xterm through the Edit menu, as copy and paste events.
     // Linux/Windows: Ctrl+Shift+C / Ctrl+Shift+V copy and paste (Ctrl+C is ^C).
     if (!IS_MAC && e.type === "keydown" && e.ctrlKey && e.shiftKey) {
