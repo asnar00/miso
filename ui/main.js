@@ -115,6 +115,7 @@ function onMessage(m) {
     t.term.reset();
     t.term.write(b64(m.data));
     t.ready = true;
+    setTimeout(() => goose(m.project), 1500);
   } else if (m.t === "pty_exit") {
     ptyExit(m.project);
   } else if (m.t === "cmd") {
@@ -177,6 +178,27 @@ function ptyExit(name) {
   });
 }
 
+// Make the program in a terminal redraw at the terminal's real size: fit, then a
+// resize to one row less and back, which reaches it as SIGWINCH even when the size
+// hasn't changed. An agent that started at a stale size (before the layout or the font
+// was ready, or while its tab was hidden) draws garbled until then. A hidden terminal
+// is goosed when it's next shown.
+function goose(name) {
+  const t = terms[name];
+  if (!t || !t.ready) return;
+  if (t.el.style.display === "none") {
+    t.goose = true;
+    return;
+  }
+  t.goose = false;
+  t.fit.fit();
+  const { cols, rows } = t.term;
+  if (rows < 3) return;
+  send({ t: "pty_resize", project: name, cols, rows: rows - 1 });
+  setTimeout(() => send({ t: "pty_resize", project: name, cols: t.term.cols, rows: t.term.rows }), 150);
+}
+document.fonts.ready.then(() => state && showTerm());
+
 function showTerm() {
   const p = current();
   for (const [name, t] of Object.entries(terms)) {
@@ -191,6 +213,7 @@ function showTerm() {
   if (p) {
     const t = ensureTerm(p.name);
     t.fit.fit();
+    if (t.goose) goose(p.name);
     if (document.activeElement === document.body) t.term.focus();
   }
 }
@@ -328,6 +351,8 @@ function noteStatuses(next) {
   for (const p of next.projects) {
     if (p.status === "waiting" && lastStatus[p.name] !== "waiting" && lastStatus[p.name] !== undefined && p.name !== next.active)
       flashFrom[p.name] = performance.now();
+    // an agent starting (no status before): have it redraw at the right size
+    if (lastStatus[p.name] === "unknown" && p.status !== "unknown") setTimeout(() => goose(p.name), 500);
     lastStatus[p.name] = p.status;
   }
 }
