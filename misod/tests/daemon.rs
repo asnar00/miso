@@ -181,6 +181,10 @@ async fn daemon_end_to_end() {
   assert_eq!(get(port, "/nope").unwrap().0, 400);
   assert_eq!(get(port, "/tabs?project=nope").unwrap().0, 400);
   let other = ok(port, "/tabs")["tabs"][1]["id"].as_u64().unwrap();
+  // tabs reorder: the second moves to the front
+  send(&mut ws, json!({ "t": "tab_move", "project": "t", "id": other, "to": 0 })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"][0]["tabs"][0]["id"] == other).then_some(())).await;
+  assert_eq!(ok(port, "/tabs")["tabs"][1]["id"], id);
   ok(port, &format!("/close?tab={other}"));
   ok(port, "/project?name=t");
   std::thread::sleep(Duration::from_millis(200));

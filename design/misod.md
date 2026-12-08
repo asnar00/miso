@@ -242,6 +242,7 @@ interface → misod:
 | `project_move` | `name`, `to` |
 | `tab_new` | `project`, `url` |
 | `tab_select` / `tab_close` | `project`, `id` |
+| `tab_move` | `project`, `id`, `to` (the tab's new position among the project's tabs) |
 | `tab_resume` | `id` (load a paused or held tab; refused while tainted) |
 | `tab_action` | `id`, `op`, `url`? (misod turns it into a `cmd` broadcast) |
 | `tab_update` | `id`, `url`?, `title`?, `loading`? (page events from the webviews) |

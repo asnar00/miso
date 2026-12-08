@@ -358,6 +358,7 @@ function noteStatuses(next) {
 }
 
 function renderProjects() {
+  if (tabDragging) return;
   const box = $("projects");
   box.replaceChildren();
   state.projects.forEach((p, i) => {
@@ -385,39 +386,63 @@ function renderProjects() {
       e.preventDefault();
       openPopup(el, p.name);
     });
-    el.draggable = true;
-    el.addEventListener("dragstart", (e) => {
-      e.dataTransfer.setData("text/plain", p.name);
-      el.classList.add("dragging");
-    });
-    el.addEventListener("dragend", () => el.classList.remove("dragging"));
-    el.addEventListener("dragover", (e) => e.preventDefault());
-    el.addEventListener("drop", (e) => {
-      e.preventDefault();
-      send({ t: "project_move", name: e.dataTransfer.getData("text/plain"), to: i });
-    });
+    draggableTab(el, PROJECT_DRAG, p.name, (name) => send({ t: "project_move", name, to: i }));
     box.appendChild(el);
   });
 }
 
+// Tabs are reordered by dragging one onto another: it takes that one's place. Project
+// and content tabs drag as different kinds, so neither can be dropped on the other.
+const PROJECT_DRAG = "application/x-miso-project";
+const TAB_DRAG = "application/x-miso-tab";
+// While a tab is dragged the tab bars aren't rebuilt (a page's title or an agent's status
+// changing would drop the dragged element and end the drag).
+let tabDragging = false;
+function draggableTab(el, kind, value, onDrop) {
+  el.draggable = true;
+  el.addEventListener("dragstart", (e) => {
+    e.dataTransfer.setData(kind, String(value));
+    e.dataTransfer.effectAllowed = "move";
+    el.classList.add("dragging");
+    tabDragging = true;
+  });
+  el.addEventListener("dragend", () => {
+    el.classList.remove("dragging");
+    tabDragging = false;
+    if (state) render();
+  });
+  el.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer.types.includes(kind)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  });
+  el.addEventListener("drop", (e) => {
+    const v = e.dataTransfer.getData(kind);
+    if (!v) return;
+    e.preventDefault();
+    onDrop(v);
+  });
+}
+
 function renderTabs() {
+  if (tabDragging) return;
   const p = current();
   const list = $("tab-list");
   list.replaceChildren();
   const tabs = p ? p.tabs : [];
-  for (const t of tabs) {
-    list.appendChild(
-      tabEl({
-        label: t.title || prettyUrl(t.url).replace(/^https?:\/\//, ""),
-        title: prettyUrl(t.url),
-        active: t.id === p.active_tab,
-        dot: t.loading,
-        paused: !live(t),
-        onSelect: () => send({ t: "tab_select", project: p.name, id: t.id }),
-        onClose: () => send({ t: "tab_close", project: p.name, id: t.id }),
-      })
-    );
-  }
+  tabs.forEach((t, i) => {
+    const el = tabEl({
+      label: t.title || prettyUrl(t.url).replace(/^https?:\/\//, ""),
+      title: prettyUrl(t.url),
+      active: t.id === p.active_tab,
+      dot: t.loading,
+      paused: !live(t),
+      onSelect: () => send({ t: "tab_select", project: p.name, id: t.id }),
+      onClose: () => send({ t: "tab_close", project: p.name, id: t.id }),
+    });
+    draggableTab(el, TAB_DRAG, t.id, (id) => send({ t: "tab_move", project: p.name, id: Number(id), to: i }));
+    list.appendChild(el);
+  });
   $("empty").style.display = tabs.length ? "none" : "";
   for (const b of ["back", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
   const active = p && tabs.find((t) => t.id === p.active_tab);

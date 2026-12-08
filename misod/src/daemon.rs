@@ -421,6 +421,18 @@ impl Daemon {
     })
   }
 
+  /// Move a tab to position `to` among its project's tabs.
+  pub fn tab_move(&self, project: &str, id: u64, to: usize) -> Result<(), String> {
+    self.update(|st| {
+      let p = st.project_mut(project)?;
+      let i = p.tabs.iter().position(|t| t.id == id).ok_or(format!("no tab {id} in {project}"))?;
+      let t = p.tabs.remove(i);
+      let to = to.min(p.tabs.len());
+      p.tabs.insert(to, t);
+      Ok(())
+    })
+  }
+
   /// Page events reported by the app's webviews.
   pub fn tab_update(&self, id: u64, url: Option<String>, title: Option<String>, loading: Option<bool>) -> Result<(), String> {
     self.update(|st| {

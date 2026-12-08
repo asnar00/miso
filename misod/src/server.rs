@@ -283,6 +283,7 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
     "tab_new" => d.tab_open(s("project")?, s("url")?).map(|_| None),
     "tab_select" => d.tab_select(s("project")?, n("id")?).map(|_| None),
     "tab_close" => d.tab_close(s("project")?, n("id")?).map(|_| None),
+    "tab_move" => d.tab_move(s("project")?, n("id")?, n("to")? as usize).map(|_| None),
     "tab_action" => d.tab_action(n("id")?, s("op")?, opt("url")).map(|_| None),
     "tab_update" => {
       let o = |k: &str| opt(k).map(String::from);
