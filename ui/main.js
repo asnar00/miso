@@ -210,7 +210,9 @@ function showTerm() {
       t.el.style.display = p && name === p.name ? "" : "none";
     }
   }
-  if (p) {
+  // the browser tab set has no terminal: its tabs take the whole width
+  document.body.classList.toggle("no-term", !!(p && p.browser));
+  if (p && !p.browser) {
     const t = ensureTerm(p.name);
     t.fit.fit();
     if (t.goose) goose(p.name);
@@ -361,7 +363,14 @@ function renderProjects() {
   if (tabDragging) return;
   const box = $("projects");
   box.replaceChildren();
+  // the browser tab set has its own button (i stays the index in state.projects, which
+  // project_move takes)
+  const web = state.projects.find((p) => p.browser);
+  $("web").classList.toggle("active", !!web && web.name === state.active);
+  $("web").hidden = !web;
+  if (web) $("web").title = `Browser: tabs for anything, no agent (${web.tabs.length} tab${web.tabs.length === 1 ? "" : "s"})`;
   state.projects.forEach((p, i) => {
+    if (p.browser) return;
     const active = p.name === state.active;
     const dot = ["working", "waiting", "idle"].includes(p.status) ? p.status : null;
     const el = tabEl({
@@ -495,6 +504,10 @@ function newTab() {
   $("url").focus();
 }
 $("add-tab").addEventListener("click", newTab);
+$("web").addEventListener("click", () => {
+  const web = state && state.projects.find((p) => p.browser);
+  if (web) selectProject(web); // keys.js
+});
 for (const op of ["back", "reload"]) $(op).addEventListener("click", () => tabAction(op));
 
 // "+" opens a small popup: a project name (~/projects/<name>), a path, or host:name.

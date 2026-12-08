@@ -90,6 +90,12 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
   terminal starts. A plain `claude …` command continues the project's last
   conversation when there is one (`claude --continue … || claude …`).
 - `heavy`: GPU-heavy (see GPU rules).
+- `browser`: true (and present) only on the general-purpose browser tab set: a project
+  with tabs and no terminal, for miscellaneous browsing. misod keeps exactly one: it adds
+  it at start if there's none (named `web`, else `browser` or `internet` if taken; path
+  the home folder, no command), keeps it last (`project_add` inserts before it), and
+  refuses `pty_open` and `project_close` for it. Otherwise it's a project like any
+  other: `/open?project=web&url=…`, the GPU rules, `project_set`.
 - `status`: `working` | `waiting` | `idle` | `unknown`, reported by the agent's Claude Code
   hook (`hooks/miso-status`, below). `unknown` when misod starts (no terminal survives
   it) and when the project's terminal ends.

@@ -93,6 +93,12 @@ function replaceText(t, data) {
 // to the keyboard, in case a page had it).
 function focusTerm() {
   const p = current();
+  // the browser tab set: its page, or the address bar when it has none
+  if (p && p.browser) {
+    if (p.active_tab != null) invoke("focus_view", { id: p.active_tab }).catch(() => {});
+    else $("url").focus();
+    return;
+  }
   const t = p && terms[p.name];
   if (!t) return;
   invoke("focus_view", { id: null }).catch(() => {});

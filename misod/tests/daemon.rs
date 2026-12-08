@@ -229,7 +229,7 @@ async fn daemon_end_to_end() {
   // closing a project ends its terminal
   let mut ws = connect(port).await;
   send(&mut ws, json!({ "t": "project_close", "name": "t" })).await;
-  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().is_empty()).then_some(())).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 1).then_some(())).await;
 }
 
 /// Terminal output for `project` until it contains `want`.
@@ -264,7 +264,7 @@ async fn commands_prompts_and_statuses() {
   // new projects get `claude --dangerously-skip-permissions` unless told otherwise; "" means just the shell
   send(&mut ws, json!({ "t": "project_add", "name": "dflt", "path": f })).await;
   send(&mut ws, json!({ "t": "project_add", "name": "bare", "path": f, "command": "" })).await;
-  let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then(|| v["state"].clone())).await;
+  let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 3).then(|| v["state"].clone())).await;
   assert_eq!(st["projects"][0]["command"], "claude --dangerously-skip-permissions");
   assert_eq!(st["projects"][1]["command"], Value::Null);
   // the first project is selected; a later add without "select" leaves it selected
@@ -331,7 +331,7 @@ async fn agents_start_after_the_update() {
   // a local agent's terminal waits for misod's update, then types its command
   send(&mut ws, json!({ "t": "project_add", "name": "u", "path": f, "command": format!("cat {}", marker.display()) })).await;
   send(&mut ws, json!({ "t": "project_add", "name": "sh", "path": f, "command": "" })).await;
-  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then_some(())).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 3).then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "u", "cols": 120, "rows": 24 })).await;
   // a project with no command (just the shell) doesn't wait
   send(&mut ws, json!({ "t": "pty_open", "project": "sh", "cols": 120, "rows": 24 })).await;
@@ -355,7 +355,7 @@ async fn statuses_from_terminal_output() {
   std::fs::write(&script, "printf '\\033]0;\\342\\227\\220 task\\007'; sleep 1; printf '\\033]0;\\342\\234\\263 task\\007'; sleep 1; printf '\\007'; sleep 30\n").unwrap();
   let cmd = format!("sh {}", script.display());
   send(&mut ws, json!({ "t": "project_add", "name": "s", "path": folder.to_str().unwrap(), "command": cmd })).await;
-  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 1).then_some(())).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "s", "cols": 120, "rows": 24 })).await;
   let status = |want: &'static str| move |v: &Value| (v["t"] == "state" && v["state"]["projects"][0]["status"] == want).then_some(());
   until(&mut ws, status("working")).await;
@@ -367,4 +367,31 @@ async fn statuses_from_terminal_output() {
   assert_eq!(ok(port, "/state")["projects"][0]["status"], "waiting");
   send(&mut ws, json!({ "t": "pty_write", "project": "s", "data": "y" })).await;
   until(&mut ws, status("idle")).await;
+}
+
+/// misod keeps a browser tab set: a project with tabs and no terminal, always last.
+#[tokio::test]
+async fn the_browser_tab_set() {
+  let home = scratch("home");
+  let folder = scratch("proj");
+  let port = free_port();
+  // a home with no ~/projects/miso, so the first run starts with no project of its own
+  let _m = start_with(&home, port, &[("HOME", home.to_str().unwrap())]);
+  let st = ok(port, "/state");
+  assert_eq!(st["projects"].as_array().unwrap().len(), 1);
+  assert_eq!(st["projects"][0]["name"], "web");
+  assert_eq!(st["projects"][0]["browser"], true);
+  let mut ws = connect(port).await;
+  send(&mut ws, json!({ "t": "project_add", "name": "t", "path": folder.to_str().unwrap(), "command": "" })).await;
+  let st = until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 2).then(|| v["state"].clone())).await;
+  assert_eq!(st["projects"][0]["name"], "t");
+  assert!(st["projects"][0].get("browser").is_none());
+  assert_eq!(st["projects"][1]["name"], "web");
+  // tabs like any project; no terminal; it can't be closed
+  ok(port, "/open?project=web&url=https://example.org/");
+  assert_eq!(ok(port, "/state")["projects"][1]["tabs"][0]["url"], "https://example.org/");
+  send(&mut ws, json!({ "t": "pty_open", "project": "web", "cols": 80, "rows": 24 })).await;
+  until(&mut ws, |v| (v["t"] == "error" && v["message"].as_str().unwrap_or("").contains("no terminal")).then_some(())).await;
+  send(&mut ws, json!({ "t": "project_close", "name": "web" })).await;
+  until(&mut ws, |v| (v["t"] == "error" && v["message"].as_str().unwrap_or("").contains("stays")).then_some(())).await;
 }

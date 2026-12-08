@@ -18,6 +18,11 @@ input:focus { border-color: var(--accent); }
 
 #top { height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
 #projects { display: flex; gap: 2px; overflow-x: auto; }
+/* the browser tab set's button, at the right end of the row */
+#add-project { margin-right: auto; }
+#web { display: flex; align-items: center; height: 26px; padding: 0 8px; }
+#web.active { background: var(--tab-active); color: var(--text); }
+body.no-term #left, body.no-term #split { display: none; }
 [hidden] { display: none !important; }
 #popup { position: absolute; top: 34px; z-index: 10; background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
   padding: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
@@ -26,9 +31,8 @@ input:focus { border-color: var(--accent); }
 #popup-error:empty { display: none; }
 #popup-label { color: var(--quiet); font-size: 12px; margin: 0 0 4px 2px; }
 #popup-label:empty { display: none; }
-#offline { margin-left: auto; color: var(--accent); font-size: 12px; }
-#notice { margin-left: auto; color: #e87060; font-size: 12px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#notice:not([hidden]) + #offline { margin-left: 8px; }
+#offline { margin-left: 8px; color: var(--accent); font-size: 12px; }
+#notice { margin-left: 8px; color: #e87060; font-size: 12px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #gpu-hold { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg);
   color: var(--quiet); padding: 24px; text-align: center; line-height: 1.6; }
 #gpu-hold.resumable { cursor: pointer; }

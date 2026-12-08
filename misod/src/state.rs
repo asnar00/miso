@@ -41,6 +41,9 @@ pub struct Project {
   /// GPU-heavy.
   #[serde(default)]
   pub heavy: bool,
+  /// The general-purpose browser tab set: tabs and no terminal (misod keeps one).
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub browser: bool,
   /// The agent's status: working | waiting | idle | unknown.
   #[serde(default = "unknown")]
   pub status: String,
@@ -84,6 +87,10 @@ pub struct State {
   pub extra: Map<String, Value>,
 }
 
+fn is_false(b: &bool) -> bool {
+  !*b
+}
+
 fn unknown() -> String {
   "unknown".into()
 }
@@ -117,6 +124,7 @@ impl Project {
       host,
       command,
       heavy: false,
+      browser: false,
       status: unknown(),
       tabs: vec![],
       active_tab: None,

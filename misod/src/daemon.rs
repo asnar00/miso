@@ -121,6 +121,14 @@ impl Daemon {
         st.active = Some("miso".into());
       }
     }
+    // the general-purpose browser tab set: always there, after the projects
+    if !st.projects.iter().any(|p| p.browser) {
+      let name = ["web", "browser", "internet"].into_iter().find(|n| st.project(n).is_err()).unwrap_or("web-tabs");
+      let mut p = Project::new(name.into(), user_home().to_string_lossy().into(), None, None);
+      p.browser = true;
+      p.heavy = config.gpu.heavy_by_default(name);
+      st.projects.push(p);
+    }
     gpu::init(&mut st, &config.home, &config.gpu);
     if let Err(e) = st.save(&config.state_path()) {
       eprintln!("misod: can't write {}: {e}", config.state_path().display());
@@ -236,7 +244,9 @@ impl Daemon {
       }
       let mut p = Project::new(name.clone(), path, host, command);
       p.heavy = self.config.gpu.heavy_by_default(&name);
-      st.projects.push(p);
+      // before the browser tab set, which stays last
+      let at = st.projects.iter().position(|p| p.browser).unwrap_or(st.projects.len());
+      st.projects.insert(at, p);
       // Only the + popup selects the new project: an add from an agent or script must not
       // move the keyboard to a new terminal while Ash is typing elsewhere.
       if select || st.active.is_none() {
@@ -258,6 +268,9 @@ impl Daemon {
   pub fn project_close(&self, name: &str) -> Result<(), String> {
     self.update(|st| {
       let i = st.projects.iter().position(|p| p.name == name).ok_or(format!("no project {name:?}"))?;
+      if st.projects[i].browser {
+        return Err(format!("{name} is the browser tab set; it stays (close its tabs instead)"));
+      }
       st.projects.remove(i);
       if st.active.as_deref() == Some(name) {
         st.active = st.projects.get(i.min(st.projects.len().saturating_sub(1))).map(|p| p.name.clone());
@@ -589,6 +602,9 @@ impl Daemon {
   /// passed for the prompts), as claude-start does.
   fn pty_begin(self: &Arc<Self>, name: &str, cols: u16, rows: u16) -> Result<(), String> {
     let project = self.state.lock().unwrap().project(name)?.clone();
+    if project.browser {
+      return Err(format!("{name} is the browser tab set; it has no terminal"));
+    }
     self.sizes.lock().unwrap().insert(name.to_string(), (cols, rows));
     let dir = self.config.prompts_dir();
     let boot = prompt::boot_time();
