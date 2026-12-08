@@ -98,10 +98,30 @@ fn osc_signal(osc: &[u8]) -> Option<Signal> {
       // progress: 1 (value), 3 (indeterminate) while busy; 0 clears (the title says
       // what follows); 2 error, 4 paused: nothing
       Some(p) => matches!(p.split(';').next(), Some("1" | "3")).then_some(Signal::Working),
-      None => Some(Signal::Waiting), // a notification
+      None => Some(notification(rest)),
     },
-    "777" => rest.starts_with("notify;").then_some(Signal::Waiting),
+    "777" => rest.strip_prefix("notify;").map(notification),
+    // Claude Code's own state report: state=working | done[:msg=…]
+    "7501" => {
+      let state = rest.split(':').find_map(|f| f.strip_prefix("state="))?;
+      match state {
+        "working" => Some(Signal::Working),
+        "done" | "idle" => Some(Signal::Idle),
+        s if ["wait", "input", "permission", "attention", "question", "blocked"].iter().any(|w| s.contains(w)) => Some(Signal::Waiting),
+        _ => None,
+      }
+    }
     _ => None,
+  }
+}
+
+/// A notification wants Ash, except Claude Code's reminder that it has been idle a
+/// while ("Claude is waiting for your input"), which is no question.
+fn notification(text: &str) -> Signal {
+  if text.contains("waiting for your input") {
+    Signal::Idle
+  } else {
+    Signal::Waiting
   }
 }
 
@@ -139,6 +159,17 @@ mod tests {
       got.extend(s.feed(&out[cut..]));
       assert_eq!(got, want, "cut at {cut}");
     }
+  }
+
+  #[test]
+  fn the_idle_reminder_and_claude_codes_state_report() {
+    let mut s = Scanner::default();
+    assert_eq!(s.feed(b"\x1b]9;Claude is waiting for your input\x07"), vec![Signal::Idle]);
+    assert_eq!(s.feed(b"\x1b]777;notify;Claude Code;Claude is waiting for your input\x07"), vec![Signal::Idle]);
+    assert_eq!(s.feed(b"\x1b]9;Claude needs your permission to use Bash\x07"), vec![Signal::Waiting]);
+    assert_eq!(s.feed(b"\x1b]7501;state=working:app=claude-code\x07"), vec![Signal::Working]);
+    assert_eq!(s.feed(b"\x1b]7501;state=done:app=claude-code:msg=aGk=\x07"), vec![Signal::Idle]);
+    assert_eq!(s.feed(b"\x1b]7501;?\x07"), vec![]);
   }
 
   #[test]

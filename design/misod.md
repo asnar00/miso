@@ -311,9 +311,10 @@ remote projects and agents without the hook get statuses too:
 
 | Output | Status |
 | --- | --- |
-| a title (OSC 0/2) starting with a spinner (`◐◓◑◒`, braille, `·✢✶✻✽`), or progress OSC 9;4;1 or 9;4;3 | `working` |
+| a title (OSC 0/2) starting with a spinner (`◐◓◑◒`, braille, `·✢✶✻✽`), or progress OSC 9;4;1 or 9;4;3, or Claude Code's OSC 7501;state=working | `working` |
 | a title starting with `✳` (Claude Code stopped) | `idle`, unless `waiting` |
-| a bell (BEL outside a sequence), a notification (OSC 9;text, OSC 777;notify) | `waiting` |
+| a bell (BEL outside a sequence), a notification (OSC 9;text, OSC 777;notify), OSC 7501 with a state naming waiting/input/permission | `waiting` |
+| OSC 7501;state=done, or the idle reminder notification ("Claude is waiting for your input") | `idle`, unless `waiting` |
 
 A `waiting` project goes back to `idle` when Ash types into its terminal (`pty_write`
 data not starting with ESC, or a lone ESC); the terminal's own replies and focus
