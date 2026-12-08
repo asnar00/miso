@@ -31,10 +31,11 @@ function termExtras(name, t) {
   term.attachCustomKeyEventHandler((e) => {
     // miso's own shortcuts aren't keys for the terminal
     if (shortcutFor(e)) return false;
-    // Ctrl+Enter / Shift+Enter: a newline in claude's prompt (ESC CR, as Alt+Enter), not
-    // a submit; xterm.js would send a plain CR for both.
-    if (e.key === "Enter" && (e.ctrlKey || e.shiftKey) && !e.metaKey && !e.altKey) {
-      if (e.type === "keydown") term.input("\x1b\r");
+    // xterm.js sends a plain CR for Ctrl+Enter and Shift+Enter, so claude can't tell
+    // them from Enter. Ctrl+Enter goes as its CSI u sequence (claude uses it, e.g. to send
+    // a queued message on); Shift+Enter as ESC CR (Alt+Enter), a newline in claude's prompt.
+    if (e.key === "Enter" && (e.ctrlKey || e.shiftKey) && !(e.ctrlKey && e.shiftKey) && !e.metaKey && !e.altKey) {
+      if (e.type === "keydown") term.input(e.ctrlKey ? "\x1b[13;5u" : "\x1b\r");
       e.preventDefault();
       return false;
     }
