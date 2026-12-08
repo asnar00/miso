@@ -70,8 +70,10 @@ the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH
   Rebuilding the app leaves misod and its terminals running. A changed misod only takes
   effect when misod restarts (`kill $(cat $MISO_HOME/misod.pid)`; the terminals end).
 - Builds are signed with the local identity "miso local" (`bundle.macOS.signingIdentity`),
-  so macOS sees every build as the same app and Keychain's "Always Allow" for Chromium's
-  Safe Storage holds across rebuilds. `scripts/make-signing-cert` makes it (once per Mac).
+  so macOS's designated requirement (camera, microphone and other permissions) holds
+  across rebuilds. `scripts/make-signing-cert` makes it (once per Mac). It can't stop
+  keychain prompts (a self-signed app has no team ID, so a keychain item's partition
+  list names each build), so Chromium runs with `use-mock-keychain` (src-tauri/src/lib.rs).
 - `cargo tauri build`: release bundle, `target/release/bundle/macos/miso.app`, with misod
   in `Contents/MacOS/` (built by `beforeBuildCommand`, copied by `src-tauri/build.rs` to
   `src-tauri/binaries/` for `bundle.externalBin`). The app looks for misod next to its

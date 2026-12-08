@@ -339,6 +339,11 @@ pub fn run() {
     ("disable-background-timer-throttling", None::<String>),
     ("disable-renderer-backgrounding", None),
     ("disable-backgrounding-occluded-windows", None),
+    // Don't keep Chromium's cookie key in the macOS keychain: a self-signed app gets
+    // a keychain prompt after every rebuild (the item's partition list names each
+    // build's cdhash; only a team ID would stay the same). Cookies are encrypted with
+    // a fixed key instead, as Chromium does on Linux without a keyring.
+    ("use-mock-keychain", None),
   ]);
   if cfg.custom_home {
     // A parallel copy gets its own Chromium profile; sharing one would hand this
