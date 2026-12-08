@@ -18,6 +18,8 @@ const lastStatus = {}; // project name -> its status in the previous state
 // project name -> { kind: "ask" | "done", from }: an alert Ash hasn't seen yet (the tab
 // flashes until Ash goes to the project; `from` keeps the flash in step across renders)
 const alerts = {};
+// projects whose question Ash has seen (visited while waiting): no ? until the status changes
+const seenAsk = new Set();
 
 // ------------------------------------------------------------------ punycode
 // URLs are shown with Unicode hostnames (nøøb.org, not xn--nb-lkaa.org); the real
@@ -355,13 +357,14 @@ function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
 // Alerts: when an agent asks a question (-> waiting) or finishes (working -> idle), its
 // tab flashes, mauve or green, until Ash goes to the project (selects it with the window
 // in front). Nothing flashes for the project Ash is looking at. Going back to work, or a
-// question withdrawn, ends the alert.
+// question withdrawn, ends the alert. Once seen, a question's ? goes too (seenAsk).
 const seeing = (name, st) => st.active === name && document.hasFocus();
 function noteStatuses(next) {
   for (const p of next.projects) {
     const was = lastStatus[p.name];
     // an agent starting (no status before): have it redraw at the right size
     if (was === "unknown" && p.status !== "unknown") setTimeout(() => goose(p.name), 500);
+    if (was !== p.status) seenAsk.delete(p.name);
     if (was !== undefined && was !== p.status) {
       const kind = p.status === "waiting" ? "ask" : p.status === "idle" && was === "working" ? "done" : null;
       if (kind && !seeing(p.name, next)) alerts[p.name] = { kind, from: performance.now() };
@@ -369,13 +372,21 @@ function noteStatuses(next) {
     }
     lastStatus[p.name] = p.status;
   }
-  if (seeing(next.active, next)) delete alerts[next.active];
+  if (seeing(next.active, next)) {
+    delete alerts[next.active];
+    const a = next.projects.find((p) => p.name === next.active);
+    if (a && a.status === "waiting") seenAsk.add(a.name);
+  }
   for (const name of Object.keys(alerts)) if (!next.projects.some((p) => p.name === name)) delete alerts[name];
 }
 // coming back to the window counts as seeing the selected project
 window.addEventListener("focus", () => {
-  if (state && alerts[state.active]) {
+  if (!state) return;
+  const a = current();
+  const asked = a && a.status === "waiting" && !seenAsk.has(a.name);
+  if (alerts[state.active] || asked) {
     delete alerts[state.active];
+    if (asked) seenAsk.add(a.name);
     renderProjects();
   }
 });
@@ -393,7 +404,9 @@ function renderProjects() {
   state.projects.forEach((p, i) => {
     if (p.browser) return;
     const active = p.name === state.active;
-    const dot = ["working", "waiting", "idle"].includes(p.status) ? p.status : null;
+    // a question Ash has seen shows as idle
+    const shown = p.status === "waiting" && seenAsk.has(p.name) ? "idle" : p.status;
+    const dot = ["working", "waiting", "idle"].includes(shown) ? shown : null;
     const el = tabEl({
       label: p.name,
       title: `${p.host ? p.host + ":" : ""}${p.path}\n${p.command ? "runs: " + p.command : "no command"}` +
