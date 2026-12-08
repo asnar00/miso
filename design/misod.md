@@ -299,8 +299,21 @@ Other events, and other notifications (`idle_prompt` included: a finished turn i
 Claude Code's settings (default `$CLAUDE_SETTINGS`, else `~/.claude/settings.json`),
 idempotently, keeping a `.bak`; `--uninstall` removes them.
 
-The interface shows a status on each project tab: a pulsing dot while `working`, a solid
-accent dot while `waiting`, nothing otherwise; a project out of view that is `waiting`
+misod also reads each terminal's output, as iTerm2 does (`misod/src/signals.rs`), so
+remote projects and agents without the hook get statuses too:
+
+| Output | Status |
+| --- | --- |
+| a title (OSC 0/2) starting with a spinner (`◐◓◑◒`, braille, `·✢✶✻✽`), or progress OSC 9;4;1 or 9;4;3 | `working` |
+| a title starting with `✳` (Claude Code stopped) | `idle`, unless `waiting` |
+| a bell (BEL outside a sequence), a notification (OSC 9;text, OSC 777;notify) | `waiting` |
+
+A `waiting` project goes back to `idle` when Ash types into its terminal (`pty_write`
+data not starting with ESC, or a lone ESC); the terminal's own replies and focus
+reports don't count.
+
+The interface shows a status on each project tab: a turning arc while `working`, an
+accent `?` while `waiting`, a quiet ring while `idle`, nothing when `unknown`; a project out of view that is `waiting`
 has a tinted tab, flashing briefly when it starts waiting. Right-clicking a project tab
 edits its command.
 

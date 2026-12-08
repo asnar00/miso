@@ -323,6 +323,23 @@ impl Daemon {
     })
   }
 
+  /// What the agent's terminal output says (signals.rs). Working and waiting always
+  /// apply; a stop (✳ title) doesn't clear waiting, which waits for Ash's input
+  /// (pty_write) or the agent starting again.
+  fn agent_signal(&self, project: &str, sig: crate::signals::Signal) {
+    use crate::signals::Signal;
+    let Ok(now) = self.state.lock().unwrap().project(project).map(|p| p.status.clone()) else { return };
+    let next = match sig {
+      Signal::Working => "working",
+      Signal::Waiting => "waiting",
+      Signal::Idle if now == "waiting" => return,
+      Signal::Idle => "idle",
+    };
+    if now != next {
+      let _ = self.set_status(project, next);
+    }
+  }
+
   pub fn set_split(&self, split: f64) -> Result<(), String> {
     if !split.is_finite() {
       return Err("bad split".into());
@@ -477,9 +494,19 @@ impl Daemon {
   }
 
   pub fn pty_write(&self, project: &str, data: &[u8]) -> Result<(), String> {
-    let mut ptys = self.ptys.lock().unwrap();
-    let p = ptys.get_mut(project).ok_or("terminal not running")?;
-    p.writer.write_all(data).and_then(|_| p.writer.flush()).map_err(|e| e.to_string())
+    {
+      let mut ptys = self.ptys.lock().unwrap();
+      let p = ptys.get_mut(project).ok_or("terminal not running")?;
+      p.writer.write_all(data).and_then(|_| p.writer.flush()).map_err(|e| e.to_string())?;
+    }
+    // Ash answering (typing; not the terminal's own replies to queries or focus
+    // reports, which start with ESC): the agent is no longer waiting for him (it says
+    // when it works again)
+    let typed = !data.starts_with(b"\x1b") || data == b"\x1b" || data == b"\x1b\r";
+    if typed && self.state.lock().unwrap().project(project).is_ok_and(|p| p.status == "waiting") {
+      let _ = self.set_status(project, "idle");
+    }
+    Ok(())
   }
 
   pub fn pty_resize(&self, project: &str, cols: u16, rows: u16) {
@@ -651,6 +678,7 @@ impl Daemon {
     std::thread::spawn(move || {
       let mut buf = vec![0u8; 16384];
       let mut shows = crate::remote::ShowScanner::default();
+      let mut signals = crate::signals::Scanner::default();
       loop {
         let n = match reader.read(&mut buf) {
           Ok(0) | Err(_) => break,
@@ -661,6 +689,9 @@ impl Daemon {
             Ok(what) => eprintln!("misod: show from {name}'s terminal: {} in {what}", r.url),
             Err(e) => eprintln!("misod: show from {name}'s terminal: {e}"),
           }
+        }
+        if let Some(sig) = signals.feed(&buf[..n]).pop() {
+          d.agent_signal(&name, sig);
         }
         let mut sbs = d.scrollback.lock().unwrap();
         let Some(sb) = sbs.get_mut(&*name) else { break }; // project closed

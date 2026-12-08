@@ -300,7 +300,7 @@ function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
   if (dot) {
     const d = document.createElement("span");
     d.className = "dot" + (typeof dot === "string" ? " " + dot : "");
-    if (dot === "working") phase(d, 1600);
+    if (dot === "working") phase(d, 900);
     el.appendChild(d);
   }
   const l = document.createElement("span");
@@ -319,8 +319,9 @@ function tabEl({ label, title, active, dot, paused, onSelect, onClose }) {
   return el;
 }
 
-// The agent's status (from its Claude Code hook): a pulsing dot while working, an
-// accent dot while waiting for Ash, nothing when idle. A project out of view that
+// The agent's status (from its Claude Code hook and its terminal's title, progress and
+// bell): a turning arc while working, an accent ? while waiting for Ash, a quiet ring
+// when idle, nothing when unknown (no agent). A project out of view that
 // starts waiting also flashes its tab briefly and stays tinted until seen.
 const FLASH_MS = 3000;
 function noteStatuses(next) {
@@ -336,7 +337,7 @@ function renderProjects() {
   box.replaceChildren();
   state.projects.forEach((p, i) => {
     const active = p.name === state.active;
-    const dot = p.status === "working" || p.status === "waiting" ? p.status : null;
+    const dot = ["working", "waiting", "idle"].includes(p.status) ? p.status : null;
     const el = tabEl({
       label: p.name,
       title: `${p.host ? p.host + ":" : ""}${p.path}\n${p.command ? "runs: " + p.command : "no command"}` +

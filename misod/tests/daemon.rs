@@ -338,3 +338,29 @@ async fn agents_start_after_the_update() {
   assert!(!marker.exists(), "the plain shell started during the update");
   output_until(&mut ws, "u", "UPDATED").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn statuses_from_terminal_output() {
+  let home = scratch("home-sig");
+  let folder = scratch("proj-sig");
+  let port = free_port();
+  let _m = start_with(&home, port, &[("SHELL", "/bin/sh"), ("HOME", home.to_str().unwrap())]);
+  let mut ws = connect(port).await;
+  // a stand-in agent: a spinner title (working), ✳ (stopped), then a bell (wants Ash)
+  let script = folder.join("agent.sh");
+  std::fs::write(&script, "printf '\\033]0;\\342\\227\\220 task\\007'; sleep 1; printf '\\033]0;\\342\\234\\263 task\\007'; sleep 1; printf '\\007'; sleep 30\n").unwrap();
+  let cmd = format!("sh {}", script.display());
+  send(&mut ws, json!({ "t": "project_add", "name": "s", "path": folder.to_str().unwrap(), "command": cmd })).await;
+  until(&mut ws, |v| (v["t"] == "state" && v["state"]["projects"].as_array().unwrap().len() == 1).then_some(())).await;
+  send(&mut ws, json!({ "t": "pty_open", "project": "s", "cols": 120, "rows": 24 })).await;
+  let status = |want: &'static str| move |v: &Value| (v["t"] == "state" && v["state"]["projects"][0]["status"] == want).then_some(());
+  until(&mut ws, status("working")).await;
+  until(&mut ws, status("idle")).await;
+  until(&mut ws, status("waiting")).await;
+  // Ash typing clears it; the terminal's own replies (ESC ...) don't
+  send(&mut ws, json!({ "t": "pty_write", "project": "s", "data": "\u{1b}[I" })).await;
+  std::thread::sleep(Duration::from_millis(200));
+  assert_eq!(ok(port, "/state")["projects"][0]["status"], "waiting");
+  send(&mut ws, json!({ "t": "pty_write", "project": "s", "data": "y" })).await;
+  until(&mut ws, status("idle")).await;
+}

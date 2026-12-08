@@ -12,6 +12,7 @@ mod gpu;
 mod prompt;
 mod remote;
 mod server;
+mod signals;
 mod state;
 
 use daemon::{Config, Daemon};
