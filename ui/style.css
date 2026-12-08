@@ -83,14 +83,15 @@ body.no-term #left, body.no-term #split { display: none; }
 #split { width: 5px; cursor: col-resize; background: var(--border); flex: none; }
 #split:hover, #split.active { background: var(--accent); }
 #right { flex: 1; display: flex; flex-direction: column; min-width: 120px; }
-/* the tabs, then the address bar on the same row, filling what's left of it; it wraps
-   to a row of its own when that would leave it less than an eighth of the pane */
-#tabs { min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 2px; padding: 4px 6px;
-  background: var(--panel); border-bottom: 1px solid var(--border); }
+/* back, forward, reload and the address bar, then the tabs, right-aligned. The address
+   bar fills what the tabs leave; the tabs wrap to a row of their own (still right-aligned)
+   when that would leave it less than an eighth of the pane */
+#tabs { min-height: 34px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 2px;
+  padding: 4px 6px; background: var(--panel); border-bottom: 1px solid var(--border); }
+#tabset { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 0; }
 #tab-list { display: flex; gap: 2px; overflow-x: auto; min-width: 0; flex: 0 1 auto; }
-#nav { display: flex; align-items: center; gap: 2px; flex: 1 0 calc(12.5% + 64px); min-width: 0; }
-#nav button { font-size: 15px; }
-#url { flex: 1; min-width: 0; margin: 0 0 0 4px; user-select: text; }
+#nav { display: flex; align-items: center; gap: 0; flex: 1 0 calc(12.5% + 96px); min-width: 0; }
+#url { flex: 1; min-width: 0; margin: 0 4px; user-select: text; }
 #browser { flex: 1; position: relative; background: #fff; }
 #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--quiet); background: var(--bg); }
 

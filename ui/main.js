@@ -458,7 +458,7 @@ function renderTabs() {
     list.appendChild(el);
   });
   $("empty").style.display = tabs.length ? "none" : "";
-  for (const b of ["back", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
+  for (const b of ["back", "forward", "reload"]) $(b).classList.toggle("nav-btn-hidden", !tabs.length);
   const active = p && tabs.find((t) => t.id === p.active_tab);
   renderHold(active);
   if (document.activeElement !== $("url")) $("url").value = active ? prettyUrl(active.url) : "";
@@ -513,7 +513,7 @@ $("web").addEventListener("click", () => {
   const web = state && state.projects.find((p) => p.browser);
   if (web) selectProject(web); // keys.js
 });
-for (const op of ["back", "reload"]) $(op).addEventListener("click", () => tabAction(op));
+for (const op of ["back", "forward", "reload"]) $(op).addEventListener("click", () => tabAction(op));
 
 // "+" opens a small popup: a project name (~/projects/<name>), a path, or host:name.
 // Right-clicking a project's tab opens it for that project's command (what its terminal
