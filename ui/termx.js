@@ -32,10 +32,12 @@ function termExtras(name, t) {
     // miso's own shortcuts aren't keys for the terminal
     if (shortcutFor(e)) return false;
     // xterm.js sends a plain CR for Ctrl+Enter and Shift+Enter, so claude can't tell
-    // them from Enter. Ctrl+Enter goes as its CSI u sequence (claude uses it, e.g. to send
-    // a queued message on); Shift+Enter as ESC CR (Alt+Enter), a newline in claude's prompt.
+    // them from Enter. Ctrl+Enter is claude's "send now" (a queued message goes on at
+    // once): it goes as that action's other default key, the chord Ctrl+X Ctrl+S, plain
+    // control characters any claude reads (its CSI u form, ESC [13;5u, stopped working
+    // in claude 2.1.339). Shift+Enter goes as ESC CR (Alt+Enter), a newline in its prompt.
     if (e.key === "Enter" && (e.ctrlKey || e.shiftKey) && !(e.ctrlKey && e.shiftKey) && !e.metaKey && !e.altKey) {
-      if (e.type === "keydown") term.input(e.ctrlKey ? "\x1b[13;5u" : "\x1b\r");
+      if (e.type === "keydown") term.input(e.ctrlKey ? "\x18\x13" : "\x1b\r");
       e.preventDefault();
       return false;
     }
