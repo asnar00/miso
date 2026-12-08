@@ -87,6 +87,14 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
     }
   };
   let need = |k: &str| q.get(k).map(String::as_str).ok_or(format!("{k} needed"));
+  let flag = |k: &str| -> Result<Option<bool>, String> {
+    match q.get(k).map(String::as_str) {
+      None => Ok(None),
+      Some("true" | "1" | "yes") => Ok(Some(true)),
+      Some("false" | "0" | "no") => Ok(Some(false)),
+      Some(v) => Err(format!("{k} must be true or false, not {v:?}")),
+    }
+  };
   let ok = json!({ "ok": true });
   match path {
     "/" | "/state" => Ok(serde_json::to_value(d.state()).unwrap()),
@@ -105,7 +113,12 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
       let pr = st.project(&p)?;
       Ok(json!({ "project": pr.name, "active_tab": pr.active_tab, "tabs": pr.tabs }))
     }
-    "/open" => Ok(serde_json::to_value(d.tab_open(&project()?, need("url")?)?).unwrap()),
+    "/open" => Ok(serde_json::to_value(d.tab_open(&project()?, need("url")?, flag("heavy")?.unwrap_or(false))?).unwrap()),
+    "/tab_set" => {
+      let p = project()?;
+      d.tab_set(tab_id(&p)?, flag("heavy")?.ok_or("heavy=true|false needed")?)?;
+      Ok(ok)
+    }
     "/navigate" => {
       let p = project()?;
       d.tab_action(tab_id(&p)?, "navigate", Some(need("url")?))?;
@@ -132,18 +145,15 @@ fn api(d: &D, path: &str, q: &HashMap<String, String>) -> Result<Value, String> 
       Ok(ok)
     }
     "/project_set" => {
-      if !["command", "heavy", "host"].iter().any(|k| q.contains_key(*k)) {
-        return Err("nothing to set (command=, heavy=, host=)".into());
+      if q.contains_key("heavy") {
+        return Err("heavy is a tab's now: /tab_set?id=N&heavy=true|false, or /open?heavy=true".into());
       }
-      let heavy = match q.get("heavy").map(String::as_str) {
-        None => None,
-        Some("true" | "1" | "yes") => Some(true),
-        Some("false" | "0" | "no") => Some(false),
-        Some(h) => return Err(format!("heavy must be true or false, not {h:?}")),
-      };
+      if !["command", "host"].iter().any(|k| q.contains_key(*k)) {
+        return Err("nothing to set (command=, host=)".into());
+      }
       let o = |k: &str| q.get(k).map(String::as_str);
       // name: the given project, else the selected one
-      d.project_set(&q.get("name").cloned().map_or_else(project, Ok)?, heavy, o("command"), o("host"))?;
+      d.project_set(&q.get("name").cloned().map_or_else(project, Ok)?, o("command"), o("host"))?;
       Ok(ok)
     }
     "/project" => {
@@ -259,8 +269,11 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
       d.project_add(s("name")?, opt("path"), opt("host"), opt("command"), select).map(|_| None)
     },
     "project_set" => {
-      if !["command", "heavy", "host"].iter().any(|k| m.get(*k).is_some()) {
-        return Err("nothing to set (command, heavy, host)".into());
+      if m.get("heavy").is_some() {
+        return Err("heavy is a tab's now: tab_set".into());
+      }
+      if !["command", "host"].iter().any(|k| m.get(*k).is_some()) {
+        return Err("nothing to set (command, host)".into());
       }
       // command and host: a string, or null/"" to clear (no command: just the shell)
       let text = |k: &str| -> Result<Option<&str>, String> {
@@ -270,17 +283,14 @@ fn handle(d: &D, m: &Value, attached: &mut HashMap<Arc<str>, u64>) -> Result<Opt
           Some(v) => v.as_str().map(Some).ok_or(format!("{k} must be a string or null")),
         }
       };
-      let heavy = match m.get("heavy") {
-        None => None,
-        Some(v) => Some(v.as_bool().ok_or("heavy must be true or false")?),
-      };
-      d.project_set(s("name")?, heavy, text("command")?, text("host")?).map(|_| None)
+      d.project_set(s("name")?, text("command")?, text("host")?).map(|_| None)
     }
     "project_select" => d.project_select(s("name")?).map(|_| None),
     "project_close" => d.project_close(s("name")?).map(|_| None),
     "tab_resume" => d.tab_resume(n("id")?).map(|_| None),
     "project_move" => d.project_move(s("name")?, n("to")? as usize).map(|_| None),
-    "tab_new" => d.tab_open(s("project")?, s("url")?).map(|_| None),
+    "tab_new" => d.tab_open(s("project")?, s("url")?, m.get("heavy").and_then(Value::as_bool).unwrap_or(false)).map(|_| None),
+    "tab_set" => d.tab_set(n("id")?, m.get("heavy").and_then(Value::as_bool).ok_or("heavy (bool) needed")?).map(|_| None),
     "tab_select" => d.tab_select(s("project")?, n("id")?).map(|_| None),
     "tab_close" => d.tab_close(s("project")?, n("id")?).map(|_| None),
     "tab_move" => d.tab_move(s("project")?, n("id")?, n("to")? as usize).map(|_| None),

@@ -388,7 +388,8 @@ pub fn show(d: &Arc<Daemon>, project: &str, r: &ShowRequest) -> Result<String, S
     if url == "about:blank" {
       return Ok("no runner tab to blank".into());
     }
-    let rid = d.tab_open(project, url)?.id;
+    // a runner tab is for GPU test runs: heavy
+    let rid = d.tab_open(project, url, true)?.id;
     if let Some(a) = active {
       d.tab_select(project, a)?;
     }
@@ -407,7 +408,7 @@ pub fn show(d: &Arc<Daemon>, project: &str, r: &ShowRequest) -> Result<String, S
     d.tab_select(project, id)?;
     return Ok(format!("tab {n}"));
   }
-  let id = d.tab_open(project, url)?.id;
+  let id = d.tab_open(project, url, false)?.id;
   Ok(format!("new tab {id}"))
 }
 

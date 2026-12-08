@@ -28,7 +28,6 @@ fn start(home: &Path, port: u16, boot: u64) -> Misod {
     .env("MISO_GPU_CMD", home.join("gpu-stub"))
     .env("MISO_GPU_POLL", "0.1")
     .env("MISO_BOOT_TIME", boot.to_string())
-    .env("MISO_KEEP_LIVE", "mgr,msg")
     .stderr(Stdio::null())
     .spawn()
     .unwrap();
@@ -116,20 +115,21 @@ fn gpu_rules() {
   #[cfg(unix)]
   std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
   set_taint(&home, false);
-  // a state from before the GPU rules: every `heavy` false, and tabs everywhere
-  let tab = |id: u64| json!({ "id": id, "url": format!("https://example.com/{id}"), "title": "", "loading": false });
+  // tabs 1 and 3 are heavy; the rest aren't (an old project `heavy` is ignored)
+  let tab = |id: u64, heavy: bool| json!({ "id": id, "url": format!("https://example.com/{id}"), "title": "", "loading": false, "heavy": heavy });
   let proj = |name: &str, tabs: Vec<Value>, active: Option<u64>| {
-    json!({ "name": name, "path": "/", "heavy": false, "status": "idle", "tabs": tabs, "active_tab": active })
+    json!({ "name": name, "path": "/", "heavy": true, "status": "idle", "tabs": tabs, "active_tab": active })
   };
   std::fs::write(
     home.join("state.json"),
     json!({
       "active": "b",
       "next_id": 10,
+      "gpu": { "holder": "b" },
       "projects": [
-        proj("a", vec![tab(1), tab(2)], Some(1)),
-        proj("b", vec![tab(3)], Some(3)),
-        proj("mgr", vec![tab(4)], Some(4)),
+        proj("a", vec![tab(1, true), tab(2, false)], Some(1)),
+        proj("b", vec![tab(3, true)], Some(3)),
+        proj("mgr", vec![tab(4, false)], Some(4)),
         proj("c", vec![], None),
       ],
     })
@@ -142,11 +142,9 @@ fn gpu_rules() {
   std::fs::write(home.join("booted"), format!("{boot}\n")).unwrap();
   let m = start(&home, port, boot);
 
-  // defaults applied to an old state; the selected heavy project holds the GPU
-  assert_eq!(project(port, "a")["heavy"], true);
-  assert_eq!(project(port, "mgr")["heavy"], false);
+  // only heavy tabs are paused: a's heavy tab (b holds the GPU), not its light one
   assert_eq!(holder(port), "b");
-  assert_eq!(tabs(port, "a"), [(true, false), (true, false)]);
+  assert_eq!(tabs(port, "a"), [(true, false), (false, false)]);
   assert_eq!(tabs(port, "b"), [(false, false)]);
   assert_eq!(tabs(port, "mgr"), [(false, false)]);
   wait_for("the taint check", || ok(port, "/gpu")["checked"] == true);
@@ -154,40 +152,56 @@ fn gpu_rules() {
   assert_eq!(h["gpu"]["holder"], "b");
   assert_eq!(h["gpu"]["tainted"], false);
 
-  // an agent opening a page takes the GPU; latest request wins
+  // opening a light tab takes nothing; a heavy one takes the GPU; latest request wins
   let t = ok(port, "/open?project=a&url=example.com");
+  assert_eq!((t["paused"].clone(), t["heavy"].clone()), (json!(false), json!(false)));
+  assert_eq!(holder(port), "b");
+  let t = ok(port, "/open?project=a&url=example.com/scene&heavy=true");
   assert_eq!(t["paused"], false);
   assert_eq!(holder(port), "a");
-  assert_eq!(tabs(port, "a"), [(false, false); 3]); // the same project's hidden tabs stay live
+  assert_eq!(tabs(port, "a"), [(false, false); 4]);
   assert_eq!(tabs(port, "b"), [(true, false)]);
-  ok(port, "/navigate?project=b&url=https://example.org/");
+  ok(port, "/navigate?project=b&tab=3&url=https://example.org/");
   assert_eq!(holder(port), "b");
-  assert!(tabs(port, "a").iter().all(|t| t.0));
-  // reload, select and selecting a project take it too
+  assert_eq!(tabs(port, "a"), [(true, false), (false, false), (false, false), (true, false)]);
+  // navigating a light tab doesn't take it
+  ok(port, "/navigate?project=a&tab=2&url=https://example.org/");
+  assert_eq!(holder(port), "b");
+  // reload, select, and selecting a project whose selected tab is heavy take it
   ok(port, "/reload?project=a&tab=1");
   assert_eq!(holder(port), "a");
   ok(port, "/select?project=b&tab=3");
   assert_eq!(holder(port), "b");
+  ok(port, "/select?project=a&tab=2"); // light
+  assert_eq!(holder(port), "b");
+  ok(port, "/select?project=a&tab=1");
+  ok(port, "/project?name=b");
+  assert_eq!(holder(port), "b");
   ok(port, "/project?name=a");
   assert_eq!(holder(port), "a");
-  // a project without pages doesn't take it, nor does a non-heavy one
+  // a project without pages doesn't take it, nor one with only light tabs
   ok(port, "/project?name=c");
-  assert_eq!(holder(port), "a");
-  ok(port, "/open?project=mgr&url=example.com");
   ok(port, "/project?name=mgr");
   assert_eq!(holder(port), "a");
-  assert!(tabs(port, "mgr").iter().all(|t| *t == (false, false)));
   // resume
   ok(port, "/resume?project=b&tab=3");
   assert_eq!(holder(port), "b");
 
-  // heavy is settable; a project no longer heavy is never paused
-  ok(port, "/project_set?name=a&heavy=false");
-  assert!(tabs(port, "a").iter().all(|t| *t == (false, false)));
+  // heavy is a tab's: set it, and a tab no longer heavy is never paused
+  ok(port, "/tab_set?project=a&tab=1&heavy=false");
+  assert_eq!(tabs(port, "a")[0], (false, false));
   assert_eq!(holder(port), "b");
-  ok(port, "/project_set?name=a&heavy=true");
-  assert!(tabs(port, "a").iter().all(|t| t.0)); // b has the GPU
-  assert_eq!(refused(port, "/project_set?name=a&heavy=maybe").contains("heavy"), true);
+  ok(port, "/tab_set?project=mgr&tab=4&heavy=true"); // newly heavy: takes the GPU
+  assert_eq!(holder(port), "mgr");
+  assert_eq!(tabs(port, "b"), [(true, false)]);
+  ok(port, "/tab_set?project=mgr&tab=4&heavy=false"); // mgr has no heavy tab now: nobody holds it
+  assert_eq!(holder(port), Value::Null);
+  ok(port, "/resume?project=b&tab=3");
+  ok(port, "/tab_set?project=a&tab=1&heavy=true");
+  assert_eq!(holder(port), "a");
+  ok(port, "/resume?project=b&tab=3");
+  assert!(refused(port, "/tab_set?project=a&tab=1&heavy=maybe").contains("heavy"));
+  assert!(refused(port, "/project_set?name=a&heavy=true").contains("tab_set"));
   ok(port, "/project_set?name=c&command=claude");
   assert_eq!(project(port, "c")["command"], "claude");
   ok(port, "/project_set?name=c&command=");
@@ -195,22 +209,22 @@ fn gpu_rules() {
   let g = ok(port, "/gpu");
   let b = g["heavy"].as_array().unwrap().iter().find(|p| p["name"] == "b").unwrap().clone();
   assert_eq!(b["live"], 1);
+  assert!(g["heavy"].as_array().unwrap().iter().all(|p| p["name"] != "mgr"));
 
   // tainted: every heavy page paused, loading one refused (with how to clear it)
   set_taint(&home, true);
   wait_for("the taint", || ok(port, "/gpu")["tainted"] == true);
   assert_eq!(holder(port), Value::Null);
-  for p in ["a", "b"] {
-    assert!(tabs(port, p).iter().all(|t| t.0), "{p}");
-  }
-  let e = refused(port, "/open?project=a&url=example.com");
+  assert_eq!(tabs(port, "b"), [(true, false)]);
+  assert_eq!(tabs(port, "a")[1], (false, false)); // light tabs carry on
+  let e = refused(port, "/open?project=a&url=example.com&heavy=true");
   assert!(e.contains("tainted") && e.contains("miso gpu clear") && e.contains("progress timeout"), "{e}");
   refused(port, "/navigate?project=b&tab=3&url=example.com");
   refused(port, "/reload?project=b&tab=3");
   refused(port, "/resume?project=b&tab=3");
-  ok(port, "/project?name=b"); // selecting is fine; its pages just stay paused
+  ok(port, "/project?name=b"); // selecting is fine; its heavy pages just stay paused
   assert!(tabs(port, "b")[0].0);
-  ok(port, "/open?project=mgr&url=example.com"); // non-heavy projects carry on
+  ok(port, "/open?project=a&url=example.com"); // light tabs open as usual
   assert_eq!(ok(port, "/gpu")["reasons"][0], "GPU progress timeout reset");
   // cleared: nothing comes back by itself; a request takes the GPU again
   set_taint(&home, false);
@@ -235,18 +249,19 @@ fn gpu_rules() {
   drop(m);
   let m = start(&home, port, boot + 1);
   assert_eq!(holder(port), "b");
-  assert!(tabs(port, "a").iter().all(|t| *t == (true, false)));
+  assert_eq!(tabs(port, "a")[0], (true, false));
   assert_eq!(tabs(port, "b"), [(false, false)]);
   drop(m);
 
-  // the first start after a boot: every heavy tab held, nobody holds the GPU
+  // the first start after a boot: every heavy tab held, light ones not; nobody holds it
   let _m = start(&home, port, boot + 3600);
   assert_eq!(holder(port), Value::Null);
-  assert!(tabs(port, "a").iter().all(|t| t.1));
+  let a = tabs(port, "a");
+  assert_eq!((a[0].1, a[1].1, a[3].1), (true, false, true));
   assert!(tabs(port, "b").iter().all(|t| t.1));
   assert!(tabs(port, "mgr").iter().all(|t| *t == (false, false)));
   assert_eq!(std::fs::read_to_string(home.join("booted")).unwrap().trim(), (boot + 3600).to_string());
-  // selecting a held tab (or a project with only held tabs) doesn't load it
+  // selecting a held tab (or a project whose selected tab is held) doesn't load it
   ok(port, "/select?project=b&tab=3");
   ok(port, "/project?name=b");
   assert_eq!(holder(port), Value::Null);
@@ -256,11 +271,12 @@ fn gpu_rules() {
   assert_eq!(holder(port), "a");
   let a = tabs(port, "a");
   assert_eq!(a[0], (false, false));
-  assert!(a[1..].iter().all(|t| *t == (false, true)));
-  ok(port, "/resume?project=a&tab=2");
-  assert_eq!(tabs(port, "a")[1], (false, false));
-  // a new tab is never held
-  ok(port, "/open?project=b&url=example.com");
+  assert_eq!(a[3], (false, true));
+  let last = project(port, "a")["tabs"][3]["id"].as_u64().unwrap();
+  ok(port, &format!("/resume?project=a&tab={last}"));
+  assert_eq!(tabs(port, "a")[3], (false, false));
+  // a new heavy tab is never held
+  ok(port, "/open?project=b&url=example.com&heavy=true");
   assert_eq!(tabs(port, "b"), [(false, true), (false, false)]);
-  assert!(tabs(port, "a").iter().all(|t| t.0));
+  assert!(tabs(port, "a").iter().all(|t| !t.1));
 }

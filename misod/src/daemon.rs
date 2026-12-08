@@ -115,9 +115,7 @@ impl Daemon {
     if first_run && st.projects.is_empty() {
       let path = user_home().join("projects").join("miso");
       if path.is_dir() {
-        let mut p = Project::new("miso".into(), path.to_string_lossy().into(), None, Some(DEFAULT_COMMAND.into()));
-        p.heavy = config.gpu.heavy_by_default("miso");
-        st.projects.push(p);
+        st.projects.push(Project::new("miso".into(), path.to_string_lossy().into(), None, Some(DEFAULT_COMMAND.into())));
         st.active = Some("miso".into());
       }
     }
@@ -126,7 +124,6 @@ impl Daemon {
       let name = ["web", "browser", "internet"].into_iter().find(|n| st.project(n).is_err()).unwrap_or("web-tabs");
       let mut p = Project::new(name.into(), user_home().to_string_lossy().into(), None, None);
       p.browser = true;
-      p.heavy = config.gpu.heavy_by_default(name);
       st.projects.push(p);
     }
     gpu::init(&mut st, &config.home, &config.gpu);
@@ -242,8 +239,7 @@ impl Daemon {
       if st.projects.iter().any(|p| p.name == name) {
         return Err(format!("{name} is already open"));
       }
-      let mut p = Project::new(name.clone(), path, host, command);
-      p.heavy = self.config.gpu.heavy_by_default(&name);
+      let p = Project::new(name.clone(), path, host, command);
       // before the browser tab set, which stays last
       let at = st.projects.iter().position(|p| p.browser).unwrap_or(st.projects.len());
       st.projects.insert(at, p);
@@ -299,7 +295,6 @@ impl Daemon {
   pub fn project_set(
     &self,
     name: &str,
-    heavy: Option<bool>,
     command: Option<&str>,
     host: Option<&str>,
   ) -> Result<(), String> {
@@ -311,16 +306,6 @@ impl Daemon {
       }
       if let Some(h) = host {
         p.host = clean(h);
-      }
-      if let Some(h) = heavy {
-        let was = p.heavy;
-        p.heavy = h;
-        // newly heavy with pages: it takes the GPU only if nobody has it
-        let has_page = p.tabs.iter().any(|t| !t.held);
-        let g = gpu::gpu_mut(st);
-        if h && !was && has_page && g.holder.is_none() && !g.tainted {
-          g.holder = Some(name.to_string());
-        }
       }
       Ok(())
     })
@@ -394,16 +379,20 @@ impl Daemon {
 
   // ------------------------------------------------------------ tabs
 
-  pub fn tab_open(&self, project: &str, url: &str) -> Result<Tab, String> {
+  /// Open a tab; `heavy` marks it GPU-heavy (it takes the GPU, see gpu.rs).
+  pub fn tab_open(&self, project: &str, url: &str, heavy: bool) -> Result<Tab, String> {
     let url = normalize_url(url)?;
     let id = self.update(|st| {
-      gpu::take(st, project)?;
+      if heavy && st.gpu.as_ref().is_some_and(|g| g.tainted) {
+        return Err(gpu::taint_message(st.gpu.as_ref().unwrap()));
+      }
       let id = st.next_id;
       st.next_id += 1;
-      let tab = Tab { id, url, title: String::new(), loading: true, ..Default::default() };
+      let tab = Tab { id, url, title: String::new(), loading: true, heavy, ..Default::default() };
       let p = st.project_mut(project)?;
       p.tabs.push(tab);
       p.active_tab = Some(id);
+      gpu::take(st, id)?;
       Ok(id)
     })?;
     // as it is after the GPU rules
@@ -416,7 +405,7 @@ impl Daemon {
       let held = p.tabs.iter().find(|t| t.id == id).ok_or(format!("no tab {id} in {project}"))?.held;
       p.active_tab = Some(id);
       if !held {
-        gpu::take_on_select(st, project);
+        let _ = gpu::take(st, id);
       }
       Ok(())
     })
@@ -466,7 +455,7 @@ impl Daemon {
   /// A webview action, carried out by the app (broadcast as `cmd`). Navigating also
   /// records the new url, so a window that starts later opens the tab there.
   /// Navigating, reloading, back and forward load a page: the tab's project takes the
-  /// GPU (refused while it's tainted, for a heavy project) and the tab is no longer held.
+  /// GPU if the tab is heavy (refused while it's tainted) and the tab is no longer held.
   pub fn tab_action(&self, id: u64, op: &str, url: Option<&str>) -> Result<(), String> {
     let url = match op {
       "navigate" => Some(normalize_url(url.ok_or("url needed")?)?),
@@ -474,9 +463,9 @@ impl Daemon {
       _ => return Err(format!("unknown op {op:?}")),
     };
     self.update(|st| {
-      let project = st.project_of(id)?;
+      st.project_of(id)?;
       if op != "devtools" {
-        gpu::take(st, &project)?;
+        gpu::take(st, id)?;
       }
       let t = st.tab_mut(id).expect("found above");
       if op != "devtools" {
@@ -495,9 +484,23 @@ impl Daemon {
   /// Load a paused or held tab again (Ash clicked resume): its project takes the GPU.
   pub fn tab_resume(&self, id: u64) -> Result<(), String> {
     self.update(|st| {
-      let project = st.project_of(id)?;
-      gpu::take(st, &project)?;
+      st.project_of(id)?;
+      gpu::take(st, id)?;
       st.tab_mut(id).expect("found above").held = false;
+      Ok(())
+    })
+  }
+
+  /// Mark a tab GPU-heavy or not. Newly heavy, it takes the GPU (the latest request wins)
+  /// unless the GPU is tainted, when it's just paused.
+  pub fn tab_set(&self, id: u64, heavy: bool) -> Result<(), String> {
+    self.update(|st| {
+      let t = st.tab_mut(id).ok_or(format!("no tab {id}"))?;
+      let was = t.heavy;
+      t.heavy = heavy;
+      if heavy && !was && !t.held {
+        let _ = gpu::take(st, id);
+      }
       Ok(())
     })
   }

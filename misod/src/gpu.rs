@@ -1,12 +1,13 @@
 //! The GPU rules, ported from the iTerm2 miso (~/projects/mgr/miso): WebGPU pages have
 //! hung this Mac's GPU and crashed it (ftr/design/reboot-hunt.md), so
 //!
-//! - projects are GPU-heavy unless exempted (`heavy`; mgr's `keep_live` list, or
-//!   mgr, msg, huddle, start exempt);
-//! - at most one heavy project's pages are live at a time: it holds the GPU
-//!   (`state.gpu.holder`); every other heavy project's tabs are `paused` (the app closes
+//! - a tab is GPU-heavy only when it's marked so (`heavy`: by the agent that opens it,
+//!   `/open?heavy=true`, or by Ash, right-clicking it); other tabs are never paused or
+//!   held;
+//! - at most one project's heavy tabs are live at a time: it holds the GPU
+//!   (`state.gpu.holder`); every other project's heavy tabs are `paused` (the app closes
 //!   their webviews and shows a placeholder). The latest request wins: opening,
-//!   navigating, reloading, selecting or resuming a heavy project's tab takes the GPU;
+//!   navigating, reloading, selecting or resuming a heavy tab takes the GPU;
 //! - after a GPU recovery the GPU is tainted (`miso gpu --json`, polled): every heavy
 //!   tab is paused and loading one is refused until the taint is cleared;
 //! - on the first misod start after the machine boots, every heavy tab is `held`: it
@@ -16,17 +17,15 @@
 //! `paused` is derived (see `enforce`, run after every state change); `held` and
 //! `holder` are the state.
 
-use crate::state::{Project, State};
+use crate::state::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{path::PathBuf, time::Duration};
 
-pub const DEFAULT_KEEP_LIVE: [&str; 3] = ["mgr", "msg", "huddle"];
-
 /// `state.gpu`.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Gpu {
-  /// The heavy project whose pages are live, if any.
+  /// The project whose heavy tabs are live, if any.
   #[serde(default)]
   pub holder: Option<String>,
   /// A GPU recovery happened this boot: heavy pages are refused until it's cleared.
@@ -55,15 +54,12 @@ pub struct Settings {
   pub poll: Duration,
   /// Seconds since the epoch the machine booted at, if known.
   pub boot_time: Option<u64>,
-  /// Projects that start not heavy.
-  pub keep_live: Vec<String>,
 }
 
 impl Settings {
   /// MISO_GPU_CMD (empty: no taint check; default ~/projects/mgr/miso/miso if it's
   /// there), MISO_GPU_POLL (seconds, default 10), MISO_BOOT_TIME (default: the
-  /// system's), MISO_KEEP_LIVE (comma-separated; default mgr's settings.json
-  /// `keep_live`, else mgr, msg, huddle).
+  /// system's).
   pub fn from_env() -> Settings {
     let mgr = crate::daemon::user_home().join("projects/mgr/miso");
     let cmd = match std::env::var_os("MISO_GPU_CMD") {
@@ -81,22 +77,9 @@ impl Settings {
       Ok(s) => s.parse().ok(),
       Err(_) => system_boot_time(),
     };
-    let keep_live = match std::env::var("MISO_KEEP_LIVE") {
-      Ok(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
-      Err(_) => std::fs::read(mgr.join("settings.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| {
-          v.get("keep_live")?.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-        })
-        .unwrap_or_else(|| DEFAULT_KEEP_LIVE.iter().map(|s| s.to_string()).collect()),
-    };
-    Settings { cmd, poll, boot_time, keep_live }
+    Settings { cmd, poll, boot_time }
   }
 
-  pub fn heavy_by_default(&self, name: &str) -> bool {
-    !self.keep_live.iter().any(|k| k == name)
-  }
 }
 
 /// When the machine booted (seconds since the epoch): `kern.boottime` on macOS and the
@@ -111,30 +94,17 @@ fn system_boot_time() -> Option<u64> {
   rest[..rest.find(|c: char| !c.is_ascii_digit())?].parse().ok()
 }
 
-/// Set up the GPU state at misod start: give projects their default `heavy` if this
-/// state predates the GPU rules, and hold every heavy tab if this is the first start
-/// since the machine booted (the boot time is remembered in `$MISO_HOME/booted`).
+/// Set up the GPU state at misod start, and hold every heavy tab if this is the first
+/// start since the machine booted (the boot time is remembered in `$MISO_HOME/booted`).
 pub fn init(st: &mut State, home: &std::path::Path, s: &Settings) {
-  if st.gpu.is_none() {
-    // `heavy` was never meaningful before: apply the defaults
-    for p in st.projects.iter_mut() {
-      p.heavy = s.heavy_by_default(&p.name);
-    }
-    let mut g = Gpu::default();
-    let active = st.active.as_ref().and_then(|a| st.projects.iter().find(|p| &p.name == a));
-    g.holder = active
-      .filter(|p| p.heavy && !p.tabs.is_empty())
-      .or_else(|| st.projects.iter().find(|p| p.heavy && !p.tabs.is_empty()))
-      .map(|p| p.name.clone());
-    st.gpu = Some(g);
-  }
+  gpu_mut(st);
   if let Some(boot) = s.boot_time {
     let marker = home.join("booted");
     let seen: Option<u64> = std::fs::read_to_string(&marker).ok().and_then(|m| m.trim().parse().ok());
     // kern.boottime can drift by a second or so with clock adjustments
     if seen.is_none_or(|m| m.abs_diff(boot) > 5) {
       let mut n = 0;
-      for t in st.projects.iter_mut().filter(|p| p.heavy).flat_map(|p| p.tabs.iter_mut()) {
+      for t in st.projects.iter_mut().flat_map(|p| p.tabs.iter_mut()).filter(|t| t.heavy) {
         t.held = true;
         n += 1;
       }
@@ -152,25 +122,24 @@ pub fn gpu_mut(st: &mut State) -> &mut Gpu {
   st.gpu.get_or_insert_with(Gpu::default)
 }
 
-/// Make the derived fields match the rules: non-heavy projects are never paused or
-/// held; while tainted nobody holds the GPU; a heavy project's tabs are paused unless
-/// it holds the GPU. Run after every state change.
+/// Make the derived fields match the rules: tabs that aren't heavy are never paused or
+/// held; while tainted nobody holds the GPU; a heavy tab is paused unless its project
+/// holds the GPU. Run after every state change.
 pub fn enforce(st: &mut State) {
   let g = gpu_mut(st);
-  let tainted = g.tainted;
-  if tainted {
+  if g.tainted {
     g.holder = None;
   }
   let mut holder = g.holder.clone();
-  if holder.as_ref().is_some_and(|h| !st.projects.iter().any(|p| &p.name == h && p.heavy)) {
+  if holder.as_ref().is_some_and(|h| !st.projects.iter().any(|p| &p.name == h && p.tabs.iter().any(|t| t.heavy))) {
     holder = None;
   }
   gpu_mut(st).holder = holder.clone();
   for p in st.projects.iter_mut() {
-    let paused = p.heavy && holder.as_deref() != Some(p.name.as_str());
+    let holds = holder.as_deref() == Some(p.name.as_str());
     for t in p.tabs.iter_mut() {
-      t.paused = paused;
-      if !p.heavy {
+      t.paused = t.heavy && !holds;
+      if !t.heavy {
         t.held = false;
       }
       if t.paused || t.held {
@@ -188,31 +157,31 @@ pub fn taint_message(g: &Gpu) -> String {
   )
 }
 
-/// `project` wants its pages live (an agent opened, navigated or reloaded a tab, or Ash
-/// selected or resumed one): it takes the GPU if it's heavy, pausing every other heavy
-/// project. Refused while the GPU is tainted.
-pub fn take(st: &mut State, project: &str) -> Result<(), String> {
-  let p = st.project(project)?;
-  if !p.heavy {
+/// Tab `id` wants its page live (an agent opened, navigated or reloaded it, or Ash
+/// selected or resumed it): if it's heavy its project takes the GPU, pausing every other
+/// project's heavy tabs. Refused while the GPU is tainted.
+pub fn take(st: &mut State, id: u64) -> Result<(), String> {
+  let project = st.project_of(id)?;
+  if !st.tab_mut(id).is_some_and(|t| t.heavy) {
     return Ok(());
   }
   let g = gpu_mut(st);
   if g.tainted {
     return Err(taint_message(g));
   }
-  if g.holder.as_deref() != Some(project) {
+  if g.holder.as_deref() != Some(project.as_str()) {
     eprintln!("misod: {project} takes the GPU (was {:?})", g.holder);
-    g.holder = Some(project.to_string());
+    g.holder = Some(project);
   }
   Ok(())
 }
 
-/// Ash selected `project` (or one of its tabs): it takes the GPU if it has a tab that
-/// isn't held; never an error (while tainted its pages just stay paused).
+/// Ash selected `project`: it takes the GPU if its selected tab is heavy and not held;
+/// never an error (while tainted the page just stays paused).
 pub fn take_on_select(st: &mut State, project: &str) {
-  let has_page = st.project(project).is_ok_and(|p: &Project| p.tabs.iter().any(|t| !t.held));
-  if has_page {
-    let _ = take(st, project);
+  let tab = st.project(project).ok().and_then(|p| p.tabs.iter().find(|t| Some(t.id) == p.active_tab)).filter(|t| !t.held).map(|t| t.id);
+  if let Some(id) = tab {
+    let _ = take(st, id);
   }
 }
 
@@ -222,9 +191,9 @@ pub fn summary(st: &State) -> Value {
   let heavy: Vec<Value> = st
     .projects
     .iter()
-    .filter(|p| p.heavy)
+    .filter(|p| p.tabs.iter().any(|t| t.heavy))
     .map(|p| {
-      let n = |f: &dyn Fn(&crate::state::Tab) -> bool| p.tabs.iter().filter(|t| f(t)).count();
+      let n = |f: &dyn Fn(&crate::state::Tab) -> bool| p.tabs.iter().filter(|t| t.heavy && f(t)).count();
       serde_json::json!({
         "name": p.name,
         "live": n(&|t| !t.paused && !t.held),

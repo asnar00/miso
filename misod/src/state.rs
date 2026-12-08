@@ -24,6 +24,9 @@ pub struct Tab {
   /// Held since boot: no page until its agent loads one or Ash resumes it.
   #[serde(default)]
   pub held: bool,
+  /// GPU-heavy: subject to the GPU rules (gpu.rs). Marked by whoever opens it, or Ash.
+  #[serde(default)]
+  pub heavy: bool,
   #[serde(flatten)]
   pub extra: Map<String, Value>,
 }
@@ -38,9 +41,6 @@ pub struct Project {
   /// Typed into a new terminal once it starts, e.g. "claude".
   #[serde(default)]
   pub command: Option<String>,
-  /// GPU-heavy.
-  #[serde(default)]
-  pub heavy: bool,
   /// The general-purpose browser tab set: tabs and no terminal (misod keeps one).
   #[serde(default, skip_serializing_if = "is_false")]
   pub browser: bool,
@@ -123,7 +123,6 @@ impl Project {
       path,
       host,
       command,
-      heavy: false,
       browser: false,
       status: unknown(),
       tabs: vec![],

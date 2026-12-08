@@ -29,7 +29,6 @@ webviews with no tab are closed; the selected project's selected tab is shown.
 | `MISO_GPU_CMD` | `~/projects/mgr/miso/miso` if it exists | the taint check, run as `<cmd> gpu --json`; empty: no taint check |
 | `MISO_GPU_POLL` | `10` | seconds between taint checks |
 | `MISO_BOOT_TIME` | the system's (`kern.boottime`, `/proc/stat` btime) | boot time in epoch seconds, for boot holds; empty: no boot holds |
-| `MISO_KEEP_LIVE` | mgr's `miso/settings.json` `keep_live`, else `mgr,msg,huddle` | comma-separated projects that start not heavy |
 | `MISO_UPDATE` | `claude install` | run once (`$SHELL -l -c`) when misod starts, before any local agent; empty: none |
 | `SHELL` | the user's | the shell misod starts in each terminal |
 
@@ -68,10 +67,9 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
       "path": "/Users/ash/projects/mgr",
       "host": null,
       "command": "claude --dangerously-skip-permissions",
-      "heavy": false,
       "status": "idle",
       "tabs": [ { "id": 3, "url": "http://localhost:8700/", "title": "mgr", "loading": false,
-                  "paused": false, "held": false } ],
+                  "paused": false, "held": false, "heavy": false } ],
       "active_tab": 3
     }
   ],
@@ -89,7 +87,9 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
   `claude --dangerously-skip-permissions` unless `project_add` gives one (`""`: none). Changing it (`project_set`) takes effect the next time the
   terminal starts. A plain `claude …` command continues the project's last
   conversation when there is one (`claude --continue … || claude …`).
-- `heavy`: GPU-heavy (see GPU rules).
+- Tab `heavy`: GPU-heavy (see GPU rules); false unless whoever opens the tab says so
+  (`/open?heavy=true`, `tab_new` `heavy`) or it's set later (`/tab_set`, `tab_set`; Ash
+  right-clicks a tab). Projects have no `heavy` of their own (an old one is ignored).
 - `browser`: true (and present) only on the general-purpose browser tab set: a project
   with tabs and no terminal, for miscellaneous browsing. misod keeps exactly one: it adds
   it at start if there's none (named `web`, else `browser` or `internet` if taken; path
@@ -114,16 +114,17 @@ to the selected project; `tab` defaults to that project's selected tab.
 | --- | --- |
 | `/state` | the whole state |
 | `/tabs?project=P` | `{project, active_tab, tabs}` |
-| `/open?project=P&url=U` | new tab, selected; returns the tab |
+| `/open?project=P&url=U&heavy=true` | new tab, selected; returns the tab. `heavy` (default false) marks it GPU-heavy: use it for WebGPU/WebGL-heavy pages |
+| `/tab_set?project=P&tab=ID&heavy=true\|false` | mark a tab GPU-heavy or not (newly heavy, its project takes the GPU) |
 | `/navigate?project=P&tab=ID&url=U` | load U in the tab (also recorded in the tab's `url`, so a window started later opens it there) |
 | `/select?project=P&tab=ID` | select a tab |
 | `/close?project=P&tab=ID` | close a tab |
 | `/reload?project=P&tab=ID` | reload |
 | `/project?name=P` | select a project |
 | `/status?project=P&status=S` | set an agent status (step 4's hook calls this) |
-| `/project_set?name=P&heavy=true\|false&command=C&host=H` | change a project's settings; each field optional but at least one needed, an empty `command`/`host` clears it (applies to the next terminal); `name` defaults like `project` |
+| `/project_set?name=P&command=C&host=H` | change a project's settings; each field optional but at least one needed (`heavy=` is refused: it's a tab's now), an empty `command`/`host` clears it (applies to the next terminal); `name` defaults like `project` |
 | `/resume?project=P&tab=ID` | load a paused or held tab again (its project takes the GPU) |
-| `/gpu` | `{holder, tainted, reasons, recoveries, resets, since, checked, heavy: [{name, live, paused, held}]}` |
+| `/gpu` | `{holder, tainted, reasons, recoveries, resets, since, checked, heavy: [{name, live, paused, held}]}` (projects with heavy tabs; counts of their heavy tabs) |
 | `/remote?host=H` | the projects on a remote host: `{host, projects, chats}` (`chats`: those with a live dtach session); runs ssh, so it can take seconds (gives up after 15) |
 | `/health` | `{"ok": true, "pid": N, "version": "...", "gpu": {"holder", "tainted"}}` |
 
@@ -133,21 +134,22 @@ Ported from the iTerm2 miso (`~/projects/mgr/CLAUDE.md`): WebGPU pages have hung
 GPU and crashed the Mac (`ftr/design/reboot-hunt.md`). misod enforces them in state;
 the app just doesn't make webviews for tabs that aren't live.
 
-- **Heavy projects.** `heavy` defaults to true, except for `MISO_KEEP_LIVE`. A state
-  written before these rules (no `gpu` field) gets the defaults applied once.
-  Non-heavy projects are never paused or held.
-- **One live GPU page.** At most one heavy project's pages are live: `gpu.holder`.
-  Every other heavy project's tabs are `paused` (derived after every change: paused =
-  heavy and not the holder). Latest request wins: `/open`, `/navigate`, `/reload`
-  (and `tab_new`, `tab_action` navigate/back/forward/reload), `/resume`/`tab_resume`,
-  and selecting a tab (`/select`, `tab_select`) or a project (`/project`,
-  `project_select`) that has a tab that isn't held, all make that project the holder.
-  The holder's hidden tabs stay live.
+- **Heavy tabs.** A tab is GPU-heavy only when it's marked (`heavy`, above). Tabs that
+  aren't heavy are never paused or held, whatever project they're in.
+- **One live GPU project.** At most one project's heavy tabs are live: `gpu.holder`.
+  Every other project's heavy tabs are `paused` (derived after every change: paused =
+  heavy and its project isn't the holder). Latest request wins: for a heavy tab,
+  `/open`, `/navigate`, `/reload` (and `tab_new`, `tab_action`
+  navigate/back/forward/reload), `/resume`/`tab_resume`, selecting it (`/select`,
+  `tab_select`), selecting its project while it's the selected tab (`/project`,
+  `project_select`), and marking it heavy (`/tab_set`, `tab_set`) all make its project
+  the holder, unless it's held. The holder's hidden heavy tabs stay live. A holder left
+  with no heavy tab holds nothing.
 - **Taint.** misod runs `$MISO_GPU_CMD gpu --json` every `MISO_GPU_POLL` seconds and
   copies `tainted`, `reasons`, `recoveries`, `resets`, `since` into `gpu` (`checked`:
   it answered at least once; if it stops answering the last answer stands). While
   tainted nobody holds the GPU, every heavy tab is paused, and the requests above that
-  load a page in a heavy project are refused with an error saying why and that
+  load a heavy page are refused with an error saying why and that
   `miso gpu clear` lifts it (selecting is allowed; the page stays paused). When the
   taint clears nothing reloads by itself.
 - **Boot holds.** On misod's first start since the machine booted (boot time vs the
@@ -201,7 +203,7 @@ which is given a listing script as `$MISO_LIST`.
 on the mini) writes `ESC ] 1337 ; SetUserVar=deskshow=<base64 "pane|nonce|url"> BEL` to
 its terminal. That travels through dtach and ssh like any output, and misod watches
 every terminal's output for it: pane `1` loads the project's selected tab (a new one if
-none), `N` the Nth tab (opened if fewer; selected), `runner` a runner tab of its own
+none), `N` the Nth tab (opened if fewer; selected), `runner` a runner tab of its own, opened GPU-heavy
 (shared with mgr's `newapp.py` through `$MISO_HOME/show-runner.json`). Only http(s) and
 `about:blank` URLs (anything a terminal prints could contain the sequence). The
 sequence stays in the output; xterm.js ignores it. `localhost` in a remote agent's URL
@@ -243,10 +245,11 @@ interface → misod:
 | `pty_write` | `project`, `data` (text) |
 | `pty_resize` | `project`, `cols`, `rows` |
 | `project_add` | `name`, `path`?, `host`?, `command`?, `select`? (true: make it the selected project; only the + popup sends it, so an agent or script adding a project never moves the keyboard. The first project is always selected.) |
-| `project_set` | `name`, `heavy`? (bool), `command`?, `host`? (strings; `""` or null clears; as `/project_set`) |
+| `project_set` | `name`, `command`?, `host`? (strings; `""` or null clears; as `/project_set`) |
 | `project_select` / `project_close` | `name` |
 | `project_move` | `name`, `to` |
-| `tab_new` | `project`, `url` |
+| `tab_new` | `project`, `url`, `heavy`? (bool) |
+| `tab_set` | `id`, `heavy` (bool) |
 | `tab_select` / `tab_close` | `project`, `id` |
 | `tab_move` | `project`, `id`, `to` (the tab's new position among the project's tabs) |
 | `tab_resume` | `id` (load a paused or held tab; refused while tainted) |

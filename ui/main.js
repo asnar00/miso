@@ -262,7 +262,9 @@ function renderHold(t) {
   } else if (t.held) {
     text.innerHTML = `held since the restart, in case this page crashed the Mac:<br>${esc(prettyUrl(t.url))}<br>click to load it`;
   } else {
-    text.innerHTML = g.holder ? `paused: ${esc(g.holder)} has the GPU<br>click to resume` : "paused<br>click to resume";
+    const why = g.holder ? `${esc(g.holder)} has the GPU` : "another GPU-heavy page had the GPU";
+    text.innerHTML = `paused: this tab is GPU-heavy and ${why}<br>click to resume` +
+      `<br><span class="quiet">(not heavy? right-click its tab to unmark it)</span>`;
   }
   el.classList.toggle("resumable", resumable);
   el.onclick = resumable ? () => send({ t: "tab_resume", id: t.id }) : null;
@@ -373,7 +375,7 @@ function renderProjects() {
     const el = tabEl({
       label: p.name,
       title: `${p.host ? p.host + ":" : ""}${p.path}\n${p.command ? "runs: " + p.command : "no command"}` +
-        `${p.heavy ? (state.gpu && state.gpu.holder === p.name ? "\nGPU-heavy; has the GPU" : "\nGPU-heavy") : ""}` +
+        `${state.gpu && state.gpu.holder === p.name ? "\nhas the GPU (its GPU-heavy tabs are live)" : ""}` +
         `${dot ? "\nagent: " + p.status : ""}\n(right-click to change the command)`,
       active,
       dot,
@@ -439,7 +441,7 @@ function renderTabs() {
   tabs.forEach((t, i) => {
     const el = tabEl({
       label: t.title || prettyUrl(t.url).replace(/^https?:\/\//, ""),
-      title: prettyUrl(t.url),
+      title: prettyUrl(t.url) + (t.heavy ? "\nGPU-heavy (right-click: not heavy)" : "\n(right-click: mark GPU-heavy)"),
       active: t.id === p.active_tab,
       dot: t.loading,
       paused: !live(t),
@@ -447,6 +449,12 @@ function renderTabs() {
       onClose: () => send({ t: "tab_close", project: p.name, id: t.id }),
     });
     draggableTab(el, TAB_DRAG, t.id, (id) => send({ t: "tab_move", project: p.name, id: Number(id), to: i }));
+    // GPU-heavy tabs (the GPU rules, design/misod.md) carry a mark; right-click toggles it
+    if (t.heavy) el.classList.add("heavy");
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      send({ t: "tab_set", id: t.id, heavy: !t.heavy });
+    });
     list.appendChild(el);
   });
   $("empty").style.display = tabs.length ? "none" : "";

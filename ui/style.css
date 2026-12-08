@@ -41,6 +41,7 @@ body.no-term #left, body.no-term #split { display: none; }
   color: var(--quiet); padding: 24px; text-align: center; line-height: 1.6; }
 #gpu-hold.resumable { cursor: pointer; }
 #gpu-hold.resumable:hover { color: var(--text); }
+#gpu-hold .quiet { font-size: 12px; opacity: .7; }
 #gpu-hold code { color: var(--accent); font: 12px Menlo, monospace; }
 .tab.paused .label { opacity: 0.5; font-style: italic; }
 .nav-btn-hidden { visibility: hidden; }
@@ -54,6 +55,10 @@ body.no-term #left, body.no-term #split { display: none; }
 .tab:hover .x, .tab.active .x { opacity: 0.6; }
 .tab .x:hover { opacity: 1; }
 .tab.dragging { opacity: 0.4; }
+/* a GPU-heavy content tab: a small mark at its right, left of the × */
+.tab.heavy::after { content: "GPU"; position: absolute; right: 20px; font-size: 8px; font-weight: 600; letter-spacing: .3px;
+  color: var(--busy); border: 1px solid var(--busy); border-radius: 3px; padding: 0 2px; line-height: 10px; opacity: .8; }
+.tab.heavy .label { padding-right: 46px; }
 .tab .dot { position: absolute; left: 8px; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); flex: none; }
 /* agent status on project tabs: idle, a green ring; working, a turning orange arc; a
    question for Ash, a mauve ? and the whole button pulsing mauve until it's selected */
