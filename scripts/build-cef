@@ -1,0 +1,71 @@
+#!/bin/sh
+# Build miso's own CEF and install it where tauri-runtime-cef looks for its CEF
+# (~/Library/Caches/tauri-cef/<version>/cef_macos_aarch64; the stock download it replaces
+# is kept beside it as cef_macos_aarch64.stock). Both cargo (cef-dll-sys) and the bundler
+# read that cache, so nothing else needs configuring. The same CEF as tauri-runtime-cef's stock download
+# (154.0.34, branch 8037, commit 14c5a08, Chromium 154.0.8037.98, macOS arm64), with:
+#   - proprietary_codecs=true ffmpeg_branding=Chrome: H.264, AAC (stock CEF has neither)
+#   - patches/cef-no-keychain.patch: Chromium never uses the macOS keychain; cookies are
+#     encrypted with a fixed key. A self-signed app gets a keychain prompt after every
+#     rebuild otherwise (the item's partition list names each build's cdhash), and the
+#     use-mock-keychain switch alone didn't take.
+#   - is_official_build=true: non-official builds keep DCHECKs on and crash at start.
+#
+# Needs full Xcode (selected with xcode-select, licence accepted, Metal toolchain:
+# `xcodebuild -downloadComponent MetalToolchain`), ~40 GB of source in $WORK (default
+# ~/cef-build), and a few hours: about 30 min to fetch, 1.5 h to build on an M-series Mac.
+# Run it detached; it logs to $WORK/build.log. Then rebuild the app (cargo tauri build).
+set -e
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+WORK=${WORK:-$HOME/cef-build}
+SRC=$WORK/src-dl/chromium/src
+mkdir -p "$WORK"
+cd "$WORK"
+exec >>"$WORK/build.log" 2>&1
+echo "$(date) build-cef started"
+[ -d depot_tools ] || git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+[ -f automate-git.py ] || curl -sfo automate-git.py \
+  https://raw.githubusercontent.com/chromiumembedded/cef/master/tools/automate/automate-git.py
+common="--download-dir=$WORK/src-dl --branch=8037 --checkout=14c5a08 --arm64-build"
+# fetch (once)
+if [ ! -d "$SRC/cef" ]; then
+  python3 automate-git.py $common --no-chromium-history --with-pgo-profiles --no-build --no-distrib
+fi
+export PATH="$WORK/src-dl/depot_tools:$PATH"
+(cd "$WORK/src-dl/depot_tools" && ./ensure_bootstrap) || true
+# patch (once)
+if ! grep -q "miso: never use the macOS keychain" "$SRC/components/os_crypt/async/browser/keychain_key_provider.mm"; then
+  (cd "$SRC" && git apply "$REPO/patches/cef-no-keychain.patch")
+fi
+export GN_DEFINES="is_official_build=true proprietary_codecs=true ffmpeg_branding=Chrome symbol_level=0"
+export CEF_ARCHIVE_FORMAT=tar.bz2
+rm -rf "$SRC/cef/binary_distrib"
+caffeinate -i python3 automate-git.py $common --no-update --force-build --no-debug-build \
+  --no-release-tests --minimal-distrib-only --build-log-file --no-depot-tools-update
+# install in the layout cef-dll-sys expects (as its download cache has it)
+D=$(ls -d "$SRC"/cef/binary_distrib/cef_binary_*_macosarm64_minimal | head -1)
+V=154.0.34
+CACHE=$HOME/Library/Caches/tauri-cef/$V
+T=$CACHE/cef_macos_aarch64
+if [ -d "$T" ] && [ ! -d "$T.stock" ] && [ ! -f "$T/.miso" ]; then mv "$T" "$T.stock"; fi
+rm -rf "$T"
+mkdir -p "$T"
+ditto "$D" "$T"
+mv "$T/Release/Chromium Embedded Framework.framework" "$T/"
+rmdir "$T/Release"
+# the minimal distribution leaves out macOS headers and wrapper sources the stock one has
+for f in include/cef_application_mac.h include/cef_sandbox_mac.h include/internal/cef_mac.h \
+  include/internal/cef_types_mac.h include/wrapper/cef_library_loader.h \
+  libcef_dll/wrapper/cef_scoped_library_loader_mac.mm \
+  libcef_dll/wrapper/cef_scoped_sandbox_context_mac.mm libcef_dll/wrapper/libcef_dll_dylib.cc; do
+  cp "$SRC/cef/$f" "$T/$f"
+done
+cat >"$T/archive.json" <<EOF
+{
+  "type": "minimal",
+  "name": "$(basename "$D").tar.bz2",
+  "sha1": "$(shasum "$D.tar.bz2" | cut -d' ' -f1)"
+}
+EOF
+touch "$T/.miso"
+echo "$(date) build-cef done: $T"

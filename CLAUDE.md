@@ -62,8 +62,18 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
 ## Building and testing
 
 Needs Rust, CMake and Ninja (`brew install cmake ninja`), and the Tauri 3 CLI
-(`cargo install tauri-cli --version 3.0.0-alpha.6 --locked`). The first build downloads
-the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH`).
+(`cargo install tauri-cli --version 3.0.0-alpha.6 --locked`).
+
+**CEF**: on Ash's Mac, miso builds against its own CEF: the stock CEF 154.0.34 rebuilt with
+H.264/AAC and `patches/cef-no-keychain.patch` (Chromium never touches the macOS keychain, so
+no prompt after each rebuild and no lost logins). `scripts/build-cef` makes it (Xcode,
+~40 GB, a few hours; run it detached) and installs it in tauri-runtime-cef's cache,
+`~/Library/Caches/tauri-cef/154.0.34/cef_macos_aarch64` (marked by a `.miso` file; the stock
+download is kept beside it as `cef_macos_aarch64.stock`), which both cargo and the bundler
+read. Elsewhere the first build downloads the stock CEF (~1 GB) there: it works, but has no
+proprietary codecs and brings a keychain prompt after every rebuild. Check a bundle with
+`ls -l target/release/bundle/macos/miso.app/Contents/Frameworks/Chromium\ Embedded\ Framework.framework/Chromium\ Embedded\ Framework`
+(miso's: 234080160 bytes; stock: 232372048).
 
 - `cargo build -p misod` / `cargo test -p misod`: the daemon alone, no CEF needed.
 - `cargo tauri dev` (from `src-tauri/`): builds misod, then builds, bundles and runs the
@@ -72,9 +82,9 @@ the CEF distribution (~1 GB) into `~/Library/Caches/tauri-cef` (or set `CEF_PATH
   effect when misod restarts (`kill $(cat $MISO_HOME/misod.pid)`; the terminals end).
 - Builds are signed with the local identity "miso local" (`bundle.macOS.signingIdentity`),
   so macOS's designated requirement (camera, microphone and other permissions) holds
-  across rebuilds. `scripts/make-signing-cert` makes it (once per Mac). It can't stop
-  keychain prompts (a self-signed app has no team ID, so a keychain item's partition
-  list names each build), so Chromium runs with `use-mock-keychain` (src-tauri/src/lib.rs).
+  across rebuilds. `scripts/make-signing-cert` makes it (once per Mac). Signing can't stop
+  keychain prompts (a self-signed app has no team ID, so a keychain item's partition list
+  names each build); miso's CEF doesn't use the keychain at all (above).
 - `cargo tauri build`: release bundle, `target/release/bundle/macos/miso.app`, with misod
   in `Contents/MacOS/` (built by `beforeBuildCommand`, copied by `src-tauri/build.rs` to
   `src-tauri/binaries/` for `bundle.externalBin`). The app looks for misod next to its
