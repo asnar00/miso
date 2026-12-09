@@ -360,7 +360,7 @@ edits its command.
 - `chat_show(project | null, x, y, w, h)`: show that project's chat view over the
   terminal area (creating it), or hide them all; `chat_action(project, op)`:
   reload/focus/devtools. The chat view (`src-tauri/src/chat.rs`) is huddle's page
-  (`viewer.html`, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
+  (`chat.html`, its one-column page, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
   127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code
   transcript (`$MISO_HOME/sessions/<project>`, recorded by the status hook, else the
   newest in `~/.claude/projects/<path>`). Nothing leaves the machine. Text typed there is

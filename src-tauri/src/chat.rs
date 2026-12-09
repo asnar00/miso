@@ -32,7 +32,8 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
-const VIEWER_URL: &str = "https://huddle.xn--nb-lkaa.org/viewer.html";
+/// huddle's one-column page for a session (viewer.html's fields and requests).
+const VIEWER_URL: &str = "https://huddle.xn--nb-lkaa.org/chat.html";
 
 #[derive(Default)]
 struct Transcript {
