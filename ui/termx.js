@@ -17,11 +17,47 @@ function openLink(project, term, uri) {
   if (/^https?:\/\//i.test(uri)) send({ t: "tab_new", project, url: uri });
 }
 
+// URLs whose host isn't plain ASCII (https://huddle.nøøb.org/...; Ash wants nøøb, never
+// its punycode, wherever people read). The web-links addon drops these: it checks that
+// the text starts with new URL(text).host, which is the punycode form. Links within one
+// terminal row; columns come from the row's cells, so wide characters before a link
+// don't shift it.
+const IDN_URL = /https?:\/\/[^\s/?#"'<>`]*[^\x00-\x7f][^\s/?#"'<>`]*(?:[/?#][^\s"'<>`]*[^\s"':,.!?{}|\\^~\[\]`()<>])?/gi;
+function idnLinks(term, open) {
+  return {
+    provideLinks(y, callback) {
+      const line = term.buffer.active.getLine(y - 1);
+      if (!line) return callback(undefined);
+      let text = "";
+      const col = []; // col[i]: the cell column of text[i]
+      for (let x = 0; x < line.length; x++) {
+        const ch = line.getCell(x)?.getChars() ?? "";
+        if (!ch) continue; // the second half of a wide character
+        for (let k = 0; k < ch.length; k++) col.push(x);
+        text += ch;
+      }
+      const links = [];
+      for (const m of text.matchAll(IDN_URL)) {
+        const uri = m[0];
+        try { new URL(uri); } catch { continue; }
+        const a = m.index, b = m.index + uri.length - 1;
+        links.push({
+          text: uri,
+          range: { start: { x: col[a] + 1, y }, end: { x: col[b] + 1, y } },
+          activate: () => open(uri),
+        });
+      }
+      callback(links.length ? links : undefined);
+    },
+  };
+}
+
 function termExtras(name, t) {
   const term = t.term;
   t.search = new SearchAddon.SearchAddon();
   term.loadAddon(t.search);
   term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => openLink(name, term, uri)));
+  term.registerLinkProvider(idnLinks(term, (uri) => openLink(name, term, uri)));
   term.options.linkHandler = { activate: (_e, uri) => openLink(name, term, uri) };
   // Copy on select, as in iTerm2: whatever is selected with the mouse is copied.
   t.el.addEventListener("mouseup", () => {
