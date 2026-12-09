@@ -109,6 +109,7 @@ function onMessage(m) {
       pendingProject = null;
       closePopup();
     }
+    if (typeof noteOpeners === "function") noteOpeners(state);
     render();
   } else if (m.t === "pty") {
     const t = terms[m.project];

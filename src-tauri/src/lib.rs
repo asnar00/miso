@@ -190,16 +190,33 @@ fn layout(v: &Views) {
   }
 }
 
+/// What tauri-runtime-cef's initial placeholder URL contains (webview.rs).
+const CEF_PLACEHOLDER: &str = "Tauri%20CEF%20internal%20initial%20load%20placeholder";
+
 fn create_webview(app: &AppHandle, id: u64, url: &str) -> Result<Webview, String> {
   let window = app.get_window("main").ok_or("no main window")?;
   let parsed: Url = url.parse().map_err(|e| format!("bad url {url:?}: {e}"))?;
   let (a1, a2) = (app.clone(), app.clone());
+  // set once the tab has shown a real page: the placeholder before that is its creation
+  let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
   let builder = WebviewBuilder::new(format!("tab{id}"), WebviewUrl::External(parsed))
     .bounds(tauri::Rect {
       position: LogicalPosition::new(0.0, 0.0).into(),
       size: LogicalSize::new(1.0, 1.0).into(),
     })
     .on_page_load(move |_wv, p| {
+      // CEF creates each browser at a blank placeholder page and then loads the tab's
+      // URL, so Back from a tab's first page lands on the placeholder. That isn't a page
+      // to show or record: the interface decides (back to the tab it was opened from, or
+      // forward again to the first page).
+      use std::sync::atomic::Ordering::Relaxed;
+      if p.url().as_str().contains(CEF_PLACEHOLDER) {
+        if matches!(p.event(), PageLoadEvent::Started) && started.load(Relaxed) {
+          let _ = a1.emit_to("ui", "tab-history-start", serde_json::json!({ "id": id }));
+        }
+        return;
+      }
+      started.store(true, Relaxed);
       let loading = matches!(p.event(), PageLoadEvent::Started);
       let _ = a1.emit_to("ui", "tab-page", serde_json::json!({ "id": id, "url": p.url().to_string(), "loading": loading }));
     })
