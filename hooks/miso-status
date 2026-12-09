@@ -14,6 +14,9 @@
 #   Stop, StopFailure, SessionStart                                         -> idle
 #   SessionEnd                                                              -> unknown
 #   anything else (including Notification idle_prompt)                      -> nothing
+#
+# On UserPromptSubmit it also names any registered background listener that has
+# stopped (below), so the agent starts it again.
 
 [ -n "$MISO_API" ] && [ -n "$MISO_PROJECT" ] || exit 0
 
@@ -38,6 +41,25 @@ case $event in
   SessionEnd) status=unknown ;;
   *) exit 0 ;;
 esac
+
+# On UserPromptSubmit (Ash typing to the agent, perhaps after a pause), check the
+# background listeners the agent registered: each file in
+# $MISO_HOME/listeners/<project>/ names one, its first line being text found in
+# the listener's command line while it runs. Any that isn't running is named on
+# stdout, which Claude Code hands the agent with Ash's message.
+if [ "$event" = UserPromptSubmit ] && [ -n "$MISO_STATE" ]; then
+  dir=$(dirname "$MISO_STATE")/listeners/$MISO_PROJECT
+  if [ -d "$dir" ]; then
+    procs=$(ps -axo command= 2>/dev/null | grep -v miso-status)
+    for f in "$dir"/*; do
+      [ -f "$f" ] || continue
+      want=$(head -n 1 "$f")
+      [ -n "$want" ] || continue
+      case $procs in *"$want"*) continue ;; esac
+      printf 'miso: your background listener "%s" is not running (it may have been stopped while this session was paused, e.g. for low memory). Start it again in the background, catching up from where you left off, before you answer. If you no longer need it, delete %s.\n' "$want" "$f"
+    done
+  fi
+fi
 
 # Synchronous (so statuses arrive in order) but quick: misod is local, and a
 # misod that isn't there refuses at once.

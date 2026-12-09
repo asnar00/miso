@@ -316,6 +316,16 @@ Other events, and other notifications (`idle_prompt` included: a finished turn i
 Claude Code's settings (default `$CLAUDE_SETTINGS`, else `~/.claude/settings.json`),
 idempotently, keeping a `.bak`; `--uninstall` removes them.
 
+**Background listeners.** An agent can register a background command it relies on (a
+huddle wait loop, a monitor) by writing a file to `$MISO_HOME/listeners/<project>/<name>`
+whose first line is text found in that command's command line while it runs (e.g.
+`listen.py forum`). On `UserPromptSubmit` the hook checks each registered listener against
+`ps`, and for each one not running prints a line telling the agent to start it again, which
+Claude Code gives the agent with Ash's message. It covers a listener stopped while the
+session was paused (low memory, for example), which the session can't notice by itself.
+The agent deletes the file when it no longer needs the listener. misod doesn't read these
+files.
+
 misod also reads each terminal's output, as iTerm2 does (`misod/src/signals.rs`), so
 remote projects and agents without the hook get statuses too:
 
