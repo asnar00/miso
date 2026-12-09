@@ -85,6 +85,9 @@ History, in commits:
 1. **Not yet deployed: the `select` change (1057188).** It needs a misod restart, so wait
    for Ash's say-so. When it's done, each project resumes with `claude --continue`, and
    ones whose command is `claude` do it by themselves.
+   Also waiting on that restart: with no prompt from mgr, a `claude` agent now continues
+   with miso's resume prompt, which tells it to start its huddle listeners again
+   (`prompt::RESUME`; Ash asked for it on 2026-12-09).
 2. **Linux/Windows shortcuts:** Ctrl+W/F/R/T/L are taken from the shell there, which loses
    reverse search and delete-word. Ctrl+Shift for those would avoid it. Ash's call; not
    run on Linux/Windows at all yet.

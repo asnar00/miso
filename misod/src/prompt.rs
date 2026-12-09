@@ -75,6 +75,28 @@ pub fn take(dir: &Path, project: &str, now: SystemTime, boot: Option<SystemTime>
   (this_boot && fresh && ready_this_boot(dir, boot) && !text.is_empty()).then_some(text)
 }
 
+/// The prompt a plain claude agent continues with when mgr wrote none for it: its
+/// conversation comes back with `--continue`, but its background commands (huddle
+/// listeners, monitors) don't, so it is told to start them again.
+pub const RESUME: &str = "miso restarted this terminal and continued your conversation. Background commands you had running (huddle listeners, monitors, servers) did not survive the restart. Start again the ones you still need, catching up on anything you missed (for a huddle, follow \"Coming back\" in its manual). Then wait for Ash, unless something you find needs you now.";
+
+/// The line that continues a plain claude command's last conversation with the RESUME
+/// prompt (in MISO_PROMPT), or starts a new conversation without it if there is none:
+/// `claude --continue … "$MISO_PROMPT" || claude …`. None for any other command.
+pub fn resume_line(command: &str) -> Option<String> {
+  let command = command.trim();
+  let words: Vec<&str> = command.split_whitespace().collect();
+  let simple = !command.contains(['|', '&', ';', '<', '>', '(', ')', '`', '$', '\n']);
+  let is_claude = words.first().is_some_and(|w| w.rsplit('/').next() == Some("claude"));
+  let continues = words.iter().any(|w| matches!(*w, "-c" | "--continue" | "-r" | "--resume") || w.starts_with("--resume="));
+  if !(simple && is_claude && !continues) {
+    return None;
+  }
+  let (prog, rest) = (words[0], words[1..].join(" "));
+  let rest = if rest.is_empty() { String::new() } else { format!(" {rest}") };
+  Some(format!("{prog} --continue{rest} \"$MISO_PROMPT\" || {prog}{rest}"))
+}
+
 /// The line typed into a new terminal to start `command`, given the prompt in the
 /// environment variable MISO_PROMPT (`with_prompt`). For a plain `claude …` command
 /// (no shell operators, no continue/resume flag) the prompt continues the last
@@ -200,5 +222,18 @@ mod tests {
     assert_eq!(command_line("claude -c", true), r#"claude -c "$MISO_PROMPT""#);
     assert_eq!(command_line("claude --continue || claude", true), r#"claude --continue || claude "$MISO_PROMPT""#);
     assert_eq!(command_line("aider", true), r#"aider "$MISO_PROMPT""#);
+  }
+
+  #[test]
+  fn resume_lines() {
+    assert_eq!(resume_line(" claude ").as_deref(), Some(r#"claude --continue "$MISO_PROMPT" || claude"#));
+    assert_eq!(
+      resume_line("claude --model opus").as_deref(),
+      Some(r#"claude --continue --model opus "$MISO_PROMPT" || claude --model opus"#)
+    );
+    assert_eq!(resume_line("claude --continue"), None);
+    assert_eq!(resume_line("claude -r"), None);
+    assert_eq!(resume_line("claude || true"), None);
+    assert_eq!(resume_line("aider"), None);
   }
 }

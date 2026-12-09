@@ -292,7 +292,8 @@ async fn commands_prompts_and_statuses() {
   output_until(&mut ws, "p", &format!("ARGS[3]: <--continue> <--flag> <{text}>")).await;
   assert!(!prompts.join("p").exists());
 
-  // a stale one (over 30 minutes old) is deleted, not used
+  // a stale one (over 30 minutes old) is deleted, not used: the agent continues with
+  // miso's own resume prompt instead
   let old = prompts.join("q");
   std::fs::write(&old, "stale").unwrap();
   std::fs::File::options().write(true).open(&old).unwrap()
@@ -301,7 +302,7 @@ async fn commands_prompts_and_statuses() {
   send(&mut ws, json!({ "t": "project_add", "name": "q", "path": f, "command": format!("{fake} --flag"), "select": true })).await;
   until(&mut ws, |v| (v["t"] == "state" && v["state"]["active"] == "q").then_some(())).await;
   send(&mut ws, json!({ "t": "pty_open", "project": "q", "cols": 200, "rows": 24 })).await;
-  output_until(&mut ws, "q", "ARGS[2]: <--continue> <--flag>").await;
+  output_until(&mut ws, "q", "ARGS[3]: <--continue> <--flag> <miso restarted this terminal").await;
   assert!(!old.exists());
 
   // statuses: set by the hook's endpoint; the terminal ending clears it

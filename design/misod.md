@@ -291,6 +291,13 @@ continues the last conversation, falling back to a new one:
 `claude --continue … "$MISO_PROMPT" || claude … "$MISO_PROMPT"`. Any other command gets
 `"$MISO_PROMPT"` appended. Remote projects (`host` set) get no restart prompt.
 
+With no restart prompt from mgr, a plain `claude …` command still continues with a fixed
+prompt (`RESUME` in `misod/src/prompt.rs`): it tells the agent that its background commands
+(huddle listeners, monitors) did not survive the restart, to start again the ones it needs
+and catch up, then wait for Ash. The line is `claude --continue … "$MISO_PROMPT" || claude …`,
+so a project with no conversation yet starts a new one without it. Other commands get
+no prompt.
+
 ## Agent statuses (`hooks/`)
 
 `hooks/miso-status [EVENT]` is a Claude Code command hook (POSIX sh + curl, ~20 ms; a

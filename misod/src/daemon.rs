@@ -675,9 +675,16 @@ impl Daemon {
     cmd.env("MISO_PROJECT", &project.name);
     cmd.env("MISO_STATE", self.config.state_path());
     cmd.env("MISO_API", self.config.api());
+    // Without mgr's prompt, a plain claude agent continues with RESUME (prompt.rs).
+    let resume = match (&project.host, &project.command, &restart_prompt) {
+      (None, Some(c), None) => prompt::resume_line(c),
+      _ => None,
+    };
     if let Some(p) = &restart_prompt {
       cmd.env("MISO_PROMPT", p);
       eprintln!("misod: starting {name}'s agent with its restart prompt");
+    } else if resume.is_some() {
+      cmd.env("MISO_PROMPT", prompt::RESUME);
     }
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
@@ -685,7 +692,7 @@ impl Daemon {
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     // a remote project's command runs on the host (remote.rs), not typed here
     if let (None, Some(c)) = (&project.host, &project.command) {
-      let line = prompt::command_line(c, restart_prompt.is_some());
+      let line = resume.clone().unwrap_or_else(|| prompt::command_line(c, restart_prompt.is_some()));
       let _ = writer.write_all(format!("{line}\r").as_bytes());
     }
     let generation = {
