@@ -322,6 +322,13 @@ async fn webview_action(app: AppHandle, id: u64, op: String, url: Option<String>
   .map_err(|e| e.to_string())
 }
 
+/// Zoom a tab's page (1.0 = 100%).
+#[tauri::command]
+async fn set_zoom(app: AppHandle, id: u64, scale: f64) -> Result<(), String> {
+  let wv = miso(&app).views.lock().unwrap().webviews.get(&id).cloned().ok_or(format!("no tab {id}"))?;
+  wv.set_zoom(scale).map_err(|e| e.to_string())
+}
+
 /// Give the keyboard to a tab's page (`id`), or to the interface (no `id`).
 #[tauri::command]
 async fn focus_view(app: AppHandle, id: Option<u64>) -> Result<(), String> {
@@ -370,7 +377,7 @@ pub fn run() {
   tauri::Builder::default()
     .runtime(cef)
     .manage(Miso { config: cfg, views: Mutex::new(Views::default()) })
-    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_browser_bounds, focus_view, text_replacements])
+    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_zoom, set_browser_bounds, focus_view, text_replacements])
     .setup(move |app| {
       menu::install(app.handle())?;
       let mut wb = WindowBuilder::new(app, "main").title("miso").min_inner_size(600.0, 400.0);

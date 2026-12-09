@@ -19,10 +19,15 @@ const SHORTCUTS: &[(&str, &[(Option<&str>, &str, &str)])] = &[
     &[
       (Some("find"), "Find in Terminal", "CmdOrCtrl+F"),
       (None, "", ""),
-      (Some("font-bigger"), "Larger Text", "CmdOrCtrl+Equal"),
-      (Some("font-bigger#plus"), "Larger Text", "CmdOrCtrl+Shift+Equal"), // ⌘+ on most layouts
-      (Some("font-smaller"), "Smaller Text", "CmdOrCtrl+Minus"),
-      (Some("font-reset"), "Actual Size", "CmdOrCtrl+0"),
+      (Some("zoom-in"), "Zoom In", "CmdOrCtrl+Equal"),
+      (Some("zoom-in#plus"), "Zoom In", "CmdOrCtrl+Shift+Equal"), // ⌘+ on most layouts
+      (Some("zoom-out"), "Zoom Out", "CmdOrCtrl+Minus"),
+      (Some("zoom-reset"), "Actual Size", "CmdOrCtrl+0"),
+      (None, "", ""),
+      (Some("font-bigger"), "Larger Terminal Text", "CmdOrCtrl+Alt+Equal"),
+      (Some("font-bigger#plus"), "Larger Terminal Text", "CmdOrCtrl+Alt+Shift+Equal"),
+      (Some("font-smaller"), "Smaller Terminal Text", "CmdOrCtrl+Alt+Minus"),
+      (Some("font-reset"), "Terminal Text Actual Size", "CmdOrCtrl+Alt+0"),
       (None, "", ""),
       (Some("reload"), "Reload Page", "CmdOrCtrl+R"),
       (Some("devtools"), "Developer Tools", "CmdOrCtrl+Alt+I"),

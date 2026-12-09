@@ -101,7 +101,7 @@ and, when it starts with a restart prompt, `MISO_PROMPT` (below).
   it) and when the project's terminal ends.
 - Tab `paused`, `held` and `gpu`: see GPU rules.
 - `ui`: the interface's settings, set with `set_ui`. `font_size`: the terminals' text
-  size (default 13; ⌘+/⌘-/⌘0). misod stores the object without looking inside it.
+  size (default 13; ⌥⌘+/⌥⌘-/⌥⌘0). misod stores the object without looking inside it.
 - Unknown fields are preserved (`#[serde(flatten)] extra`), so a newer piece can add
   fields without an older one dropping them.
 
@@ -354,7 +354,7 @@ edits its command.
 - Keyboard shortcuts (⌘ on macOS, Ctrl elsewhere): ⌘1–⌘9 project, ⌘⇧[ / ⌘⇧] previous/next
   project, ⌃Tab / ⌃⇧Tab next/previous content tab, ⌘W close the content tab, ⌘T new
   tab, ⌘L location, ⌘[ / ⌘] back/forward, ⌘R reload, ⌥⌘I devtools, ⌘+ / ⌘- / ⌘0
-  terminal text size, ⌘F find in the terminal. On macOS they are menu-bar items
+  zoom the page (per site), ⌥⌘+ / ⌥⌘- / ⌥⌘0 terminal text size, ⌘F find in the terminal. On macOS they are menu-bar items
   (`src-tauri/src/menu.rs`), so they work whichever webview has the keyboard; each
   emits `shortcut` (the action's name) to the interface. Elsewhere there is no menu
   bar and the interface takes them from its own keydown events (`ui/keys.js`).

@@ -2,7 +2,7 @@
 //   ⌘1–⌘9 project 1–9 · ⌘⇧[ / ⌘⇧] previous/next project
 //   ⌃Tab / ⌃⇧Tab next/previous content tab · ⌘W close the content tab
 //   ⌘T new tab · ⌘L location · ⌘[ / ⌘] back/forward · ⌘R reload · ⌥⌘I devtools
-//   ⌘+ / ⌘- / ⌘0 terminal text size · ⌘F find in the terminal
+//   ⌘+ / ⌘- / ⌘0 zoom the page · ⌥⌘+ / ⌥⌘- / ⌥⌘0 terminal text size · ⌘F find in the terminal
 // On macOS they arrive from the menu bar (src-tauri/src/menu.rs) as `shortcut` events,
 // whichever webview has the keyboard; elsewhere from this page's keydown events.
 // Loaded after main.js and termx.js.
@@ -13,15 +13,15 @@ function shortcutFor(e) {
   const c = e.code;
   if (e.ctrlKey && !e.metaKey && !e.altKey && c === "Tab") return e.shiftKey ? "tab-prev" : "tab-next";
   if (!mod) return null;
-  if (e.altKey) return c === "KeyI" ? "devtools" : null;
+  if (e.altKey) return { KeyI: "devtools", Equal: "font-bigger", Minus: "font-smaller", Digit0: "font-reset" }[c] || null;
   if (e.shiftKey) {
     if (c === "BracketLeft") return "project-prev";
     if (c === "BracketRight") return "project-next";
-    if (c === "Equal") return "font-bigger"; // ⌘+ is ⌘⇧= on most layouts
+    if (c === "Equal") return "zoom-in"; // ⌘+ is ⌘⇧= on most layouts
     return null;
   }
   const digit = /^Digit([0-9])$/.exec(c);
-  if (digit) return digit[1] === "0" ? "font-reset" : `project-${digit[1]}`;
+  if (digit) return digit[1] === "0" ? "zoom-reset" : `project-${digit[1]}`;
   return (
     {
       BracketLeft: "back",
@@ -31,8 +31,8 @@ function shortcutFor(e) {
       KeyL: "location",
       KeyR: "reload",
       KeyF: "find",
-      Equal: "font-bigger",
-      Minus: "font-smaller",
+      Equal: "zoom-in",
+      Minus: "zoom-out",
     }[c] || null
   );
 }
@@ -89,11 +89,40 @@ const ACTIONS = {
   forward: () => tabAction("forward"),
   reload: () => tabAction("reload"),
   devtools: () => tabAction("devtools"),
+  "zoom-in": () => zoomStep(1),
+  "zoom-out": () => zoomStep(-1),
+  "zoom-reset": () => zoomStep(0),
   "font-bigger": () => setFontSize(fontSize() + 1),
   "font-smaller": () => setFontSize(fontSize() - 1),
   "font-reset": () => setFontSize(FONT_DEFAULT),
   find: openFind,
 };
+// Page zoom, per site (host) as in Chrome, kept in this page's localStorage and applied to
+// each tab as its pages load. Chrome's steps.
+const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const hostOf = (url) => { try { return new URL(url).host; } catch { return ""; } };
+const zoomFor = (url) => Number(localStorage.getItem("zoom:" + hostOf(url))) || 1;
+function zoomStep(d) {
+  const t = activeTab();
+  if (!t || !hostOf(t.url)) return;
+  const z = zoomFor(t.url);
+  const next =
+    d === 0 ? 1
+    : d > 0 ? (ZOOMS.find((s) => s > z + 1e-6) ?? ZOOMS[ZOOMS.length - 1])
+    : ([...ZOOMS].reverse().find((s) => s < z - 1e-6) ?? ZOOMS[0]);
+  if (next === 1) localStorage.removeItem("zoom:" + hostOf(t.url));
+  else localStorage.setItem("zoom:" + hostOf(t.url), String(next));
+  // every tab on that site follows, as in Chrome
+  for (const p of state.projects) for (const u of p.tabs) if (hostOf(u.url) === hostOf(t.url)) invoke("set_zoom", { id: u.id, scale: next }).catch(() => {});
+  notice(next === 1 ? "zoom 100%" : `zoom ${Math.round(next * 100)}%`);
+}
+listen("tab-page", (e) => {
+  if (e.payload.url) {
+    const z = zoomFor(e.payload.url);
+    invoke("set_zoom", { id: e.payload.id, scale: z }).catch(() => {});
+  }
+});
+
 for (let i = 1; i <= 9; i++) ACTIONS[`project-${i}`] = () => state && selectProject(state.projects[i - 1]);
 
 function runShortcut(action) {
