@@ -11,6 +11,7 @@
 //! On startup the app starts misod (detached, so it outlives the window) if it isn't
 //! answering on 127.0.0.1:$MISO_PORT.
 
+mod chat;
 mod menu;
 mod pages;
 
@@ -38,6 +39,8 @@ pub struct Config {
   pub home: PathBuf,
   /// misod's token for web-page clients ($MISO_HOME/token), read on each config() call.
   pub token: String,
+  /// The chat view's local server (chat.rs), 0 until it is up.
+  pub chat_port: u16,
   /// MISO_HOME was given explicitly (a test or parallel copy).
   #[serde(skip)]
   pub custom_home: bool,
@@ -50,7 +53,7 @@ impl Config {
       dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(".miso")
     });
     let port = std::env::var("MISO_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8720);
-    Config { port, home, token: String::new(), custom_home: given.is_some() }
+    Config { port, home, token: String::new(), chat_port: 0, custom_home: given.is_some() }
   }
 }
 
@@ -161,19 +164,40 @@ struct Views {
   /// The browser area in the interface, in logical pixels.
   bounds: Option<Frame>,
   visible: Option<u64>,
+  /// Chat views (chat.rs), one per project that has shown one.
+  chats: HashMap<String, Webview>,
+  /// The project whose chat view shows, and the area it covers (the terminal's).
+  chat_visible: Option<String>,
+  chat_bounds: Option<Frame>,
 }
 
 struct Miso {
   config: Config,
   views: Mutex<Views>,
+  chat: std::sync::OnceLock<std::sync::Arc<chat::Chat>>,
 }
 
 fn miso(app: &AppHandle) -> &Miso {
   app.state::<Miso>().inner()
 }
 
-/// Show the visible tab's webview over the browser area; hide the rest.
+/// Show the visible tab's webview over the browser area, and the visible chat view over
+/// the terminal; hide the rest.
 fn layout(v: &Views) {
+  for (project, wv) in v.chats.iter() {
+    match v.chat_bounds {
+      Some(b) if v.chat_visible.as_deref() == Some(project) => {
+        let _ = wv.set_bounds(tauri::Rect {
+          position: LogicalPosition::new(b.x, b.y).into(),
+          size: LogicalSize::new(b.w.max(1.0), b.h.max(1.0)).into(),
+        });
+        let _ = wv.show();
+      }
+      _ => {
+        let _ = wv.hide();
+      }
+    }
+  }
   for (id, wv) in v.webviews.iter() {
     match v.bounds {
       Some(b) if Some(*id) == v.visible => {
@@ -229,11 +253,38 @@ fn create_webview(app: &AppHandle, id: u64, url: &str) -> Result<Webview, String
   Ok(wv)
 }
 
+/// A project's chat view: huddle's page from the local server (chat.rs). Links open in
+/// the project's browser tabs, as a content page's new windows do (`tab-new-window`).
+fn create_chat_view(app: &AppHandle, project: &str, port: u16) -> Result<Webview, String> {
+  let window = app.get_window("main").ok_or("no main window")?;
+  let url: Url = format!("http://127.0.0.1:{port}/{}", chat::code_for(project)).parse().map_err(|e| format!("{e}"))?;
+  let (a1, a2) = (app.clone(), app.clone());
+  let own = format!("127.0.0.1:{port}");
+  let label: String = project.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+  let builder = WebviewBuilder::new(format!("chat-{label}"), WebviewUrl::External(url))
+    .bounds(tauri::Rect { position: LogicalPosition::new(0.0, 0.0).into(), size: LogicalSize::new(1.0, 1.0).into() })
+    .on_navigation(move |u| {
+      let mine = u.host_str() == Some("127.0.0.1") && u.port().map(|p| format!("127.0.0.1:{p}")) == Some(own.clone());
+      if !mine && (u.scheme() == "http" || u.scheme() == "https") {
+        let _ = a1.emit_to("ui", "tab-new-window", serde_json::json!({ "id": 0, "url": u.to_string() }));
+      }
+      mine || u.as_str().contains(CEF_PLACEHOLDER) || u.scheme() == "about"
+    })
+    .on_new_window(move |u, _features| {
+      let _ = a2.emit_to("ui", "tab-new-window", serde_json::json!({ "id": 0, "url": u.to_string() }));
+      tauri::webview::NewWindowResponse::Deny
+    });
+  let wv = window.add_child(builder).map_err(|e| e.to_string())?;
+  let _ = wv.hide();
+  Ok(wv)
+}
+
 // ---------------------------------------------------------------- commands
 
 #[tauri::command]
 async fn config(app: AppHandle) -> Config {
   let mut c = miso(&app).config.clone();
+  c.chat_port = miso(&app).chat.get().map_or(0, |ch| ch.port);
   c.token = std::fs::read_to_string(c.home.join("token")).unwrap_or_default().trim().to_string();
   c
 }
@@ -342,6 +393,41 @@ async fn focus_view(app: AppHandle, id: Option<u64>) -> Result<(), String> {
   .map_err(|e| e.to_string())
 }
 
+/// Show `project`'s chat view over the terminal area (x, y, w, h), creating it if need
+/// be; no project hides every chat view.
+#[tauri::command]
+async fn chat_show(app: AppHandle, project: Option<String>, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+  let port = miso(&app).chat.get().map(|c| c.port).ok_or("the chat view's server isn't running")?;
+  let mut v = miso(&app).views.lock().unwrap();
+  if let Some(p) = &project {
+    if !v.chats.contains_key(p) {
+      let wv = create_chat_view(&app, p, port)?;
+      v.chats.insert(p.clone(), wv);
+    }
+  }
+  v.chat_visible = project;
+  v.chat_bounds = Some(Frame { x, y, w, h });
+  layout(&v);
+  Ok(())
+}
+
+/// Load a project's chat view again (its agent started another session), or give it
+/// the keyboard.
+#[tauri::command]
+async fn chat_action(app: AppHandle, project: String, op: String) -> Result<(), String> {
+  let wv = miso(&app).views.lock().unwrap().chats.get(&project).cloned().ok_or(format!("no chat view for {project}"))?;
+  match op.as_str() {
+    "reload" => wv.reload(),
+    "focus" => wv.set_focus(),
+    "devtools" => {
+      wv.open_devtools();
+      Ok(())
+    }
+    _ => return Err(format!("unknown op {op:?}")),
+  }
+  .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn set_browser_bounds(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
   let mut v = miso(&app).views.lock().unwrap();
@@ -376,10 +462,14 @@ pub fn run() {
   }
   tauri::Builder::default()
     .runtime(cef)
-    .manage(Miso { config: cfg, views: Mutex::new(Views::default()) })
-    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_zoom, set_browser_bounds, focus_view, text_replacements])
+    .manage(Miso { config: cfg, views: Mutex::new(Views::default()), chat: Default::default() })
+    .invoke_handler(tauri::generate_handler![config, webviews_sync, webview_action, set_zoom, set_browser_bounds, focus_view, text_replacements, chat_show, chat_action])
     .setup(move |app| {
       menu::install(app.handle())?;
+      let (home, port) = (miso(app.handle()).config.home.clone(), miso(app.handle()).config.port);
+      if let Some(c) = chat::Chat::start(app.handle().clone(), home, port) {
+        let _ = miso(app.handle()).chat.set(c);
+      }
       let mut wb = WindowBuilder::new(app, "main").title("miso").min_inner_size(600.0, 400.0);
       wb = match frame {
         Some(f) => wb.position(f.x, f.y).inner_size(f.w, f.h),

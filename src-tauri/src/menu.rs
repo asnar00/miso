@@ -17,6 +17,7 @@ const SHORTCUTS: &[(&str, &[(Option<&str>, &str, &str)])] = &[
   (
     "View",
     &[
+      (Some("chat-toggle"), "Chat View / Terminal", "CmdOrCtrl+Shift+M"),
       (Some("find"), "Find in Terminal", "CmdOrCtrl+F"),
       (None, "", ""),
       (Some("zoom-in"), "Zoom In", "CmdOrCtrl+Equal"),

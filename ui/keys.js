@@ -3,6 +3,7 @@
 //   ⌃Tab / ⌃⇧Tab next/previous content tab · ⌘W close the content tab
 //   ⌘T new tab · ⌘L location · ⌘[ / ⌘] back/forward · ⌘R reload · ⌥⌘I devtools
 //   ⌘+ / ⌘- / ⌘0 zoom the page · ⌥⌘+ / ⌥⌘- / ⌥⌘0 terminal text size · ⌘F find in the terminal
+//   ⇧⌘M the agent's chat view / its terminal
 // On macOS they arrive from the menu bar (src-tauri/src/menu.rs) as `shortcut` events,
 // whichever webview has the keyboard; elsewhere from this page's keydown events.
 // Loaded after main.js and termx.js.
@@ -18,6 +19,7 @@ function shortcutFor(e) {
     if (c === "BracketLeft") return "project-prev";
     if (c === "BracketRight") return "project-next";
     if (c === "Equal") return "zoom-in"; // ⌘+ is ⌘⇧= on most layouts
+    if (c === "KeyM") return "chat-toggle";
     return null;
   }
   const digit = /^Digit([0-9])$/.exec(c);
@@ -96,6 +98,7 @@ const ACTIONS = {
   "font-smaller": () => setFontSize(fontSize() - 1),
   "font-reset": () => setFontSize(FONT_DEFAULT),
   find: openFind,
+  "chat-toggle": () => toggleChat(), // main.js
 };
 // Page zoom, per site (host) as in Chrome, kept in this page's localStorage and applied to
 // each tab as its pages load. Chrome's steps.

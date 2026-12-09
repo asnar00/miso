@@ -40,6 +40,8 @@ A cargo workspace (`Cargo.toml` at the root, `target/` at the root):
   `termx.js` (terminal links, find, copy/paste, text size, focus), `keys.js` (shortcuts),
   `pages.js` (new windows as tabs, download note). xterm.js 6 and its fit, search and
   web-links addons vendored in `ui/vendor/`.
+- `src-tauri/src/chat.rs`: the chat view (⇧⌘M), the agent's conversation shown with
+  huddle's page over the terminal, served locally from its Claude Code transcript.
 - `src-tauri/src/menu.rs`: the macOS menu bar (shortcuts, Edit menu for ⌘C/⌘V);
   `src-tauri/src/pages.rs`: new windows, downloads and permissions for content pages.
 

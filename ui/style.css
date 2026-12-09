@@ -24,7 +24,9 @@ input:focus { border-color: var(--accent); }
 #projects { display: flex; gap: 2px; overflow-x: auto; }
 /* the browser tab set's button, at the right end of the row */
 #add-project { margin-right: auto; }
-#web { display: flex; align-items: center; height: 26px; padding: 0 8px; }
+#web, #chat-toggle { display: flex; align-items: center; height: 26px; padding: 0 8px; }
+#chat-toggle.active { background: var(--tab-active); color: var(--text); }
+#chat-toggle[hidden] { display: none; }
 #web.active { background: var(--tab-active); color: var(--text); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.55); }
 body.no-term #left, body.no-term #split { display: none; }
 [hidden] { display: none !important; }

@@ -237,7 +237,38 @@ function applySplit(frac) {
 function reportBounds() {
   const r = $("browser").getBoundingClientRect();
   invoke("set_browser_bounds", { x: r.left, y: r.top, w: r.width, h: r.height });
+  syncChat();
 }
+
+// The chat view (src-tauri/src/chat.rs): huddle's page showing the agent's conversation,
+// over the terminal, for projects Ash has switched to it (⇧⌘M; kept in localStorage).
+const chatOn = (p) => !!p && !p.browser && localStorage.getItem(`chat:${p.name}`) === "1";
+function syncChat() {
+  const p = current();
+  const on = $("popup").hidden && chatOn(p);
+  const r = $("left").getBoundingClientRect();
+  invoke("chat_show", { project: on ? p.name : null, x: r.left, y: r.top, w: r.width, h: r.height }).catch((e) => on && notice(`chat view: ${e}`));
+  $("chat-toggle").hidden = !p || p.browser;
+  $("chat-toggle").classList.toggle("active", on);
+}
+function toggleChat() {
+  const p = current();
+  if (!p || p.browser) return;
+  const on = !chatOn(p);
+  localStorage.setItem(`chat:${p.name}`, on ? "1" : "0");
+  syncChat();
+  if (on) setTimeout(() => invoke("chat_action", { project: p.name, op: "focus" }).catch(() => {}), 100);
+  else focusTerm();
+}
+// Text typed in the chat view goes into the agent's terminal as if typed there; more
+// than one line goes as a bracketed paste, so its newlines don't send it early.
+listen("chat-say", (e) => {
+  const { project, text } = e.payload;
+  const data = text.includes("\n") ? `\x1b[200~${text}\x1b[201~` : text;
+  send({ t: "pty_write", project, data });
+  setTimeout(() => send({ t: "pty_write", project, data: "\r" }), 80);
+});
+listen("chat-reload", (e) => invoke("chat_action", { project: e.payload.project, op: "reload" }).catch(() => {}));
 
 // One webview per live tab in misod's state; only the selected project's selected tab
 // shows, and nothing while the popup is open (the page would cover it). Paused and
@@ -547,6 +578,7 @@ function newTab() {
   $("url").focus();
 }
 $("add-tab").addEventListener("click", newTab);
+$("chat-toggle").addEventListener("click", () => toggleChat());
 $("web").addEventListener("click", () => {
   const web = state && state.projects.find((p) => p.browser);
   if (web) selectProject(web); // keys.js
@@ -562,6 +594,7 @@ function closePopup() {
   pendingProject = null;
   popupFor = null;
   syncViews();
+  syncChat();
   focusTerm();
 }
 function openPopup(anchor, project = null) {
@@ -575,6 +608,7 @@ function openPopup(anchor, project = null) {
   $("popup-error").textContent = "";
   $("popup").hidden = false;
   syncViews(); // hides the page, which would cover the popup
+  syncChat();
   $("project-spec").focus();
   $("project-spec").select();
 }

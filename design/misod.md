@@ -326,6 +326,9 @@ session was paused (low memory, for example), which the session can't notice by 
 The agent deletes the file when it no longer needs the listener. misod doesn't read these
 files.
 
+**Transcripts.** On `SessionStart` and `UserPromptSubmit` the hook also writes the session's
+`transcript_path` to `$MISO_HOME/sessions/<project>`, for the app's chat view.
+
 misod also reads each terminal's output, as iTerm2 does (`misod/src/signals.rs`), so
 remote projects and agents without the hook get statuses too:
 
@@ -347,13 +350,24 @@ edits its command.
 
 ## App side (Tauri commands the interface calls)
 
-- `config()` → `{port, home, token}` (the token is read from `$MISO_HOME/token` on each
+- `config()` → `{port, home, token, chat_port}` (the token is read from `$MISO_HOME/token` on each
   call, so call it again before reconnecting).
 - `webviews_sync(tabs: [{id, url}], visible: id | null)`: create missing webviews, close
   ones not listed, show only `visible`. The interface lists only live tabs (GPU rules).
 - `webview_action(id, op, url?)`: navigate/back/forward/reload/devtools.
 - `set_browser_bounds(x, y, w, h)`: where the content pane is.
 - `focus_view(id | null)`: give the keyboard to that tab's page, or (null) to the interface.
+- `chat_show(project | null, x, y, w, h)`: show that project's chat view over the
+  terminal area (creating it), or hide them all; `chat_action(project, op)`:
+  reload/focus/devtools. The chat view (`src-tauri/src/chat.rs`) is huddle's page
+  (`viewer.html`, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
+  127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code
+  transcript (`$MISO_HOME/sessions/<project>`, recorded by the status hook, else the
+  newest in `~/.claude/projects/<path>`). Nothing leaves the machine. Text typed there is
+  emitted as `chat-say` `{project, text}`, and the interface types it into the terminal
+  (as a bracketed paste if it has more than one line, then Enter). When the project's
+  agent moves to another session, `chat-reload` `{project}` is emitted. Links open as
+  tabs (`tab-new-window` with `id` 0).
 - Page loads and title changes are emitted to the interface as `tab-page`
   `{id, url?, title?, loading?}`; the interface forwards them to misod as `tab_update`.
   Window moves and resizes are emitted as `window-frame` and forwarded as `set_window`.
@@ -371,7 +385,8 @@ edits its command.
 - Keyboard shortcuts (⌘ on macOS, Ctrl elsewhere): ⌘1–⌘9 project, ⌘⇧[ / ⌘⇧] previous/next
   project, ⌃Tab / ⌃⇧Tab next/previous content tab, ⌘W close the content tab, ⌘T new
   tab, ⌘L location, ⌘[ / ⌘] back/forward, ⌘R reload, ⌥⌘I devtools, ⌘+ / ⌘- / ⌘0
-  zoom the page (per site), ⌥⌘+ / ⌥⌘- / ⌥⌘0 terminal text size, ⌘F find in the terminal. On macOS they are menu-bar items
+  zoom the page (per site), ⌥⌘+ / ⌥⌘- / ⌥⌘0 terminal text size, ⌘F find in the terminal, ⇧⌘M chat view / terminal
+  (per project). On macOS they are menu-bar items
   (`src-tauri/src/menu.rs`), so they work whichever webview has the keyboard; each
   emits `shortcut` (the action's name) to the interface. Elsewhere there is no menu
   bar and the interface takes them from its own keydown events (`ui/keys.js`).
