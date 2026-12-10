@@ -24,8 +24,12 @@ input:focus { border-color: var(--accent); }
 #projects { display: flex; gap: 2px; overflow-x: auto; }
 /* the browser tab set's button, at the right end of the row */
 #add-project { margin-right: auto; }
-#web, #chat-toggle { display: flex; align-items: center; height: 26px; padding: 0 8px; }
-#chat-toggle.active { background: var(--tab-active); color: var(--text); }
+#web { display: flex; align-items: center; height: 26px; padding: 0 8px; }
+/* the chat view's switch: the bottom-left corner of the terminal pane (Ash, 2026-12-10); the
+   chat page has its own in the same corner (chat.rs), since the view covers this one */
+#chat-toggle { position: absolute; left: 6px; bottom: 6px; z-index: 5; display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; border-radius: 50%; background: rgba(255,255,255,.1); color: var(--text); opacity: .6; }
+#chat-toggle:hover { opacity: 1; background: rgba(255,255,255,.2); }
 #chat-toggle[hidden] { display: none; }
 #web.active { background: var(--tab-active); color: var(--text); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.55); }
 body.no-term #left, body.no-term #split { display: none; }

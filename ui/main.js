@@ -248,8 +248,7 @@ function syncChat() {
   const on = $("popup").hidden && chatOn(p);
   const r = $("left").getBoundingClientRect();
   invoke("chat_show", { project: on ? p.name : null, x: r.left, y: r.top, w: r.width, h: r.height }).catch((e) => on && notice(`chat view: ${e}`));
-  $("chat-toggle").hidden = !p || p.browser;
-  $("chat-toggle").classList.toggle("active", on);
+  $("chat-toggle").hidden = !p || p.browser || on;
 }
 function toggleChat() {
   const p = current();
@@ -268,6 +267,8 @@ listen("chat-say", (e) => {
   send({ t: "pty_write", project, data });
   setTimeout(() => send({ t: "pty_write", project, data: "\r" }), 80);
 });
+// the chat page's own switch (its bottom-left corner)
+listen("chat-toggle", () => toggleChat());
 listen("chat-reload", (e) => invoke("chat_action", { project: e.payload.project, op: "reload" }).catch(() => {}));
 
 // One webview per live tab in misod's state; only the selected project's selected tab

@@ -363,11 +363,19 @@ edits its command.
   (`chat.html`, its one-column page, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
   127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code
   transcript (`$MISO_HOME/sessions/<project>`, recorded by the status hook, else the
-  newest in `~/.claude/projects/<path>`). Nothing leaves the machine. Text typed there is
+  newest in `~/.claude/projects/<path>`). Nothing goes to huddle. Text typed there is
   emitted as `chat-say` `{project, text}`, and the interface types it into the terminal
   (as a bracketed paste if it has more than one line, then Enter). When the project's
   agent moves to another session, `chat-reload` `{project}` is emitted. Links open as
-  tabs (`tab-new-window` with `id` 0).
+  tabs (`tab-new-window` with `id` 0). Each UTC day before today is summarised once
+  (`claude -p` with Haiku, no tools: the day's messages go to Claude, as the session's own
+  did) into `$MISO_HOME/chat/summaries/<project>/<session>/<day>.md`, and the feed's
+  `summaries` carries them, so the page shows each past day as its "In short" line.
+  While the agent is `working`, the feed's `activity` is `{from, steps, n}` (the tool
+  calls since its last message) and the feed answers within 2 s. The page has miso's
+  switch back to the terminal at its bottom left (`POST /<code>/toggle`, emitted as
+  `chat-toggle` `{project}`); over the terminal the window's own switch is in the same
+  corner.
 - Page loads and title changes are emitted to the interface as `tab-page`
   `{id, url?, title?, loading?}`; the interface forwards them to misod as `tab_update`.
   Window moves and resizes are emitted as `window-frame` and forwarded as `set_window`.

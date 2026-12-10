@@ -20,6 +20,17 @@
 //! Which transcript: the one the status hook last recorded for the project
 //! (`$MISO_HOME/sessions/<project>`, from hooks/miso-status), else the newest in Claude
 //! Code's folder for the project's path.
+//!
+//! While the agent is working (misod's status for the project), the feed carries
+//! `activity`: `{from, steps: [the tool calls of this run so far, the last few], n}`, so the
+//! page can show that something is happening before the steps are folded into a
+//! message; the feed then answers within 2 s, so the page sees it change.
+//!
+//! Days before today are each put away behind a short summary, as huddle's are (Ash,
+//! 2026-12-10). miso writes them itself: once per (session, UTC day), the day's
+//! messages go to `claude -p` (Haiku, no tools, no session kept), and the answer is
+//! kept in `$MISO_HOME/chat/summaries/<project>/<session>/<day>.md`. One is written at a
+//! time, newest day first; the feed's `summaries` lists those written so far.
 
 use serde_json::{json, Value};
 use std::{
@@ -34,6 +45,30 @@ use tauri::{AppHandle, Emitter};
 
 /// huddle's one-column page for a session (viewer.html's fields and requests).
 const VIEWER_URL: &str = "https://huddle.xn--nb-lkaa.org/chat.html";
+
+/// miso's own addition to the page: the switch back to the terminal, at the left end of
+/// the box for typing (the bottom-left corner, where the window's switch is over the
+/// terminal; Ash, 2026-12-10). It asks this server (`POST /<code>/toggle`), which tells
+/// the interface.
+const TOGGLE: &str = r#"<style>
+#miso-toggle, #say #miso-toggle { flex: none; align-self: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%;
+  background: var(--line); color: var(--soft); font: 600 .75rem ui-monospace, monospace; cursor: pointer; }
+#miso-toggle:hover, #say #miso-toggle:hover { color: var(--ink); }
+#miso-toggle.loose { position: fixed; left: .6rem; bottom: .6rem; }
+</style>
+<script>
+(() => {
+  const b = document.createElement('button');
+  b.id = 'miso-toggle'; b.type = 'button'; b.textContent = '>_'; b.title = 'Terminal (⇧⌘M)';
+  b.onclick = () => fetch(location.pathname.replace(/\/$/, '') + '/toggle', { method: 'POST' });
+  const form = document.getElementById('say');
+  // in the box for typing; loose in the corner while there is none
+  const place = () => { const inForm = form && !form.hidden; b.classList.toggle('loose', !inForm); if (inForm) form.prepend(b); else document.body.append(b); };
+  place();
+  if (form) new MutationObserver(place).observe(form, { attributes: true, attributeFilter: ['hidden'] });
+})();
+</script>
+"#;
 
 #[derive(Default)]
 struct Transcript {
@@ -54,6 +89,87 @@ pub struct Chat {
   app: AppHandle,
   transcripts: Mutex<HashMap<String, Transcript>>,
   viewer: Mutex<Option<String>>,
+  /// a summary being written now (only one at a time)
+  summarising: Mutex<bool>,
+  /// summaries that failed this run (not tried again until the app restarts)
+  failed: Mutex<std::collections::HashSet<PathBuf>>,
+}
+
+/// The headings a day's summary is written under (huddle's page shows "In short" alone
+/// until it is opened).
+const SUMMARY_PROMPT: &str = "You are given one day of a conversation between a person and their coding agent: the person's messages, the agent's replies, and (in brackets) the steps the agent took. Summarise the day for the person, who will read it later to remember what happened. Use only what is in the conversation. Write plain sentences, no message numbers, at most 2000 characters. Refer to people by name, or as they/them when you need a pronoun (never guess he or she). Write it under exactly these headings, each on a line of its own:\n## In short\n(the whole day in one sentence of at most 300 characters: what matters most, not everything)\n## Done\n## Decided\n## Open\n(what is not settled or not done, and who it waits on)\nUnder a heading with nothing to report, write \"Nothing.\"";
+
+/// Today's date in UTC, as the transcript's timestamps have it (YYYY-MM-DD).
+fn utc_today() -> String {
+  let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+  // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
+  let z = (secs / 86400) as i64 + 719468;
+  let era = z.div_euclid(146097);
+  let doe = z - era * 146097;
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let d = doy - (153 * mp + 2) / 5 + 1;
+  let m = if mp < 10 { mp + 3 } else { mp - 9 };
+  let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+  format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The UTC day of a message (its `at`), if it has one.
+fn day_of(m: &Value) -> Option<String> {
+  let at = m["at"].as_str()?;
+  (at.len() >= 10).then(|| at[..10].to_string())
+}
+
+/// A day's messages as text for the summariser, at most about 300 000 characters (the
+/// start and the end of a longer day).
+fn day_text(msgs: &[Value], human: &str) -> String {
+  let mut out = String::new();
+  for m in msgs {
+    let who = m["from"].as_str().unwrap_or("");
+    let who = if m["strand"] == "people" { human } else { who };
+    let text = m["text"].as_str().unwrap_or("");
+    if !text.is_empty() {
+      out.push_str(&format!("{who}: {text}\n\n"));
+    }
+    if let Some(steps) = m["steps"].as_array() {
+      let list: Vec<&str> = steps.iter().filter_map(|s| s.as_str()).take(30).collect();
+      out.push_str(&format!("[{who} steps: {}]\n\n", list.join("; ")));
+    }
+  }
+  const MAX: usize = 300_000;
+  if out.len() > MAX {
+    let cut = |i: usize| (i..out.len()).find(|&j| out.is_char_boundary(j)).unwrap_or(out.len());
+    let (a, b) = (cut(MAX / 2), cut(out.len() - MAX / 2));
+    out = format!("{}\n\n[… the middle of the day is left out …]\n\n{}", &out[..a], &out[b..]);
+  }
+  out
+}
+
+/// Ask Claude for a summary of `text`: None if it can't be had.
+fn summarise(text: &str, cwd: &Path) -> Option<String> {
+  let claude = dirs::home_dir().map(|h| h.join(".local/bin/claude")).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("claude"));
+  let _ = std::fs::create_dir_all(cwd);
+  let mut child = std::process::Command::new(claude)
+    .args(["-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--system-prompt", SUMMARY_PROMPT])
+    .current_dir(cwd)
+    // not a miso terminal's agent: no status reports, no transcript recorded
+    .env_remove("MISO_PROJECT")
+    .env_remove("MISO_API")
+    .env_remove("MISO_STATE")
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .ok()?;
+  let mut stdin = child.stdin.take()?;
+  let input = text.to_string();
+  std::thread::spawn(move || {
+    let _ = stdin.write_all(input.as_bytes());
+  });
+  let out = child.wait_with_output().ok()?;
+  let text = String::from_utf8(out.stdout).ok()?;
+  (out.status.success() && text.contains("## In short")).then(|| text.trim().to_string())
 }
 
 /// A project name as a code in the page's addresses: letters, digits and hyphens.
@@ -236,6 +352,8 @@ impl Chat {
       app,
       transcripts: Mutex::new(HashMap::new()),
       viewer: Mutex::new(None),
+      summarising: Mutex::new(false),
+      failed: Mutex::new(Default::default()),
     });
     let c = chat.clone();
     std::thread::spawn(move || {
@@ -250,10 +368,16 @@ impl Chat {
 
   /// The project (name, path) a code names, from misod's state.
   fn project(&self, code: &str) -> Option<(String, String)> {
+    self.project_status(code).map(|(n, p, _)| (n, p))
+  }
+
+  /// The project (name, path, agent status) a code names, from misod's state.
+  fn project_status(&self, code: &str) -> Option<(String, String, String)> {
     let st = crate::misod_get(self.misod_port, "/state")?;
     st["projects"].as_array()?.iter().find_map(|p| {
       let name = p["name"].as_str()?;
-      (code_for(name) == code && p["browser"].as_bool() != Some(true)).then(|| (name.to_string(), p["path"].as_str().unwrap_or("").to_string()))
+      (code_for(name) == code && p["browser"].as_bool() != Some(true))
+        .then(|| (name.to_string(), p["path"].as_str().unwrap_or("").to_string(), p["status"].as_str().unwrap_or("").to_string()))
     })
   }
 
@@ -277,6 +401,83 @@ impl Chat {
     }
     t.update(&human_name(), project);
     t.messages.iter().filter(|m| m["id"].as_u64().unwrap_or(0) > after).cloned().collect()
+  }
+
+  /// What the agent is doing now, if it's working: the tool calls since its last message.
+  fn activity(&self, project: &str, status: &str) -> Value {
+    if status != "working" {
+      return Value::Null;
+    }
+    let all = self.transcripts.lock().unwrap();
+    let steps = all.get(project).and_then(|t| t.steps.as_ref()).map(|(_, s)| s.clone()).unwrap_or_default();
+    let n = steps.len();
+    json!({ "from": project, "steps": steps[n.saturating_sub(5)..], "n": n })
+  }
+
+  /// The summaries of the project's days before today, as huddle's feed gives them; starts
+  /// writing the newest missing one if none is being written.
+  fn summaries(self: &Arc<Self>, project: &str) -> Vec<Value> {
+    let today = utc_today();
+    let (session, days) = {
+      let all = self.transcripts.lock().unwrap();
+      let Some(t) = all.get(project) else { return vec![] };
+      let session = t.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+      let mut days: Vec<(String, Vec<Value>)> = vec![];
+      for m in &t.messages {
+        let Some(d) = day_of(m) else { continue };
+        if d >= today {
+          continue;
+        }
+        match days.last_mut() {
+          Some((last, list)) if *last == d => list.push(m.clone()),
+          _ => days.push((d, vec![m.clone()])),
+        }
+      }
+      (session, days)
+    };
+    let dir = self.home.join("chat").join("summaries").join(project).join(&session);
+    let mut out = vec![];
+    let mut missing = None;
+    for (day, msgs) in days.iter().rev() {
+      let file = dir.join(format!("{day}.md"));
+      match std::fs::read_to_string(&file) {
+        Ok(text) => {
+          let covers_to = msgs.last().and_then(|m| m["id"].as_u64()).unwrap_or(0);
+          out.push(json!({
+            "id": day, "day": day, "state": "final", "text": text, "draft": "",
+            "by": [project], "turn": "", "approved_by": [], "covers_to": covers_to,
+          }));
+        }
+        Err(_) if missing.is_none() && !self.failed.lock().unwrap().contains(&file) => missing = Some((file, msgs.clone())),
+        Err(_) => {}
+      }
+    }
+    if let Some((file, msgs)) = missing {
+      let mut busy = self.summarising.lock().unwrap();
+      if !*busy {
+        *busy = true;
+        let me = self.clone();
+        std::thread::spawn(move || {
+          let text = day_text(&msgs, &human_name());
+          match summarise(&text, &me.home.join("chat")) {
+            Some(sum) => {
+              let _ = std::fs::create_dir_all(file.parent().unwrap());
+              let tmp = file.with_extension("tmp");
+              if std::fs::write(&tmp, sum).is_ok() {
+                let _ = std::fs::rename(&tmp, &file);
+              }
+            }
+            None => {
+              eprintln!("miso: chat: no summary for {}", file.display());
+              me.failed.lock().unwrap().insert(file);
+            }
+          }
+          *me.summarising.lock().unwrap() = false;
+        });
+      }
+    }
+    out.reverse();
+    out
   }
 
   /// huddle's page template: fetched once per run (with the human key, sent on curl's
@@ -312,7 +513,7 @@ impl Chat {
     Some(page)
   }
 
-  fn handle(&self, mut s: TcpStream) {
+  fn handle(self: &Arc<Self>, mut s: TcpStream) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let mut r = BufReader::new(match s.try_clone() {
       Ok(c) => c,
@@ -349,16 +550,34 @@ impl Chat {
         respond_json(&mut s, "200 OK", &json!({ "member": true, "humans": [{ "name": human_name(), "here": true }] }))
       }
       ("POST", ["dashboard", "say"]) => self.say(&mut s, &body),
+      ("POST", [code, "toggle"]) => {
+        let Some((project, _)) = self.project(code) else {
+          return respond_json(&mut s, "404 Not Found", &json!({ "error": "no such project" }));
+        };
+        let _ = self.app.emit_to("ui", "chat-toggle", json!({ "project": project }));
+        respond_json(&mut s, "200 OK", &json!({ "ok": true }))
+      }
       ("GET", [code, "feed"]) => {
-        let Some((project, ppath)) = self.project(code) else {
+        let Some((project, ppath, mut status)) = self.project_status(code) else {
           return respond_json(&mut s, "404 Not Found", &json!({ "error": "no such project" }));
         };
         let after: u64 = query.split('&').find_map(|kv| kv.strip_prefix("after=")).and_then(|v| v.parse().ok()).unwrap_or(0);
         let t0 = Instant::now();
         let mut msgs = self.messages(&project, &ppath, after);
-        while msgs.is_empty() && t0.elapsed() < Duration::from_secs(25) {
+        let mut seen = self.activity(&project, &status);
+        // held until there are messages, or (while the agent works) for at most 2 s, or
+        // until it starts or stops working
+        while msgs.is_empty() && t0.elapsed() < Duration::from_secs(if seen.is_null() { 25 } else { 2 }) {
           std::thread::sleep(Duration::from_millis(300));
           msgs = self.messages(&project, &ppath, after);
+          if let Some((_, _, st)) = self.project_status(code) {
+            status = st;
+          }
+          let now = self.activity(&project, &status);
+          if now.is_null() != seen.is_null() {
+            break;
+          }
+          seen = now;
         }
         let human = human_name();
         respond_json(
@@ -369,8 +588,9 @@ impl Chat {
             "one_human": true,
             "members": [{ "moniker": project, "human": human, "goal": "", "offer": "", "joined_at": "", "left_at": "" }],
             "humans": [{ "name": human, "here": true }],
-            "removed": [], "edited": [], "summaries": [],
+            "removed": [], "edited": [], "summaries": self.summaries(&project),
             "messages": msgs,
+            "activity": self.activity(&project, &status),
           }),
         )
       }
@@ -387,6 +607,10 @@ impl Chat {
           .replace("{{nonce}}", "")
           .replace("{{briefing}}", "")
           .replace("{{about}}", "");
+        let page = match page.rfind("</body>") {
+          Some(i) => format!("{}{TOGGLE}{}", &page[..i], &page[i..]),
+          None => format!("{page}{TOGGLE}"),
+        };
         respond(&mut s, "200 OK", "text/html; charset=utf-8", page.as_bytes())
       }
       _ => respond_json(&mut s, "404 Not Found", &json!({ "error": "not here" })),
@@ -485,6 +709,22 @@ mod tests {
     assert_eq!(t.messages.last().unwrap()["text"], "again");
     assert_eq!(t.messages.last().unwrap()["id"], 1000);
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn days() {
+    let t = utc_today();
+    assert!(t.len() == 10 && t.starts_with("20") && &t[4..5] == "-" && &t[7..8] == "-");
+    assert_eq!(day_of(&json!({"at": "2026-12-09T23:59:59.000Z"})).as_deref(), Some("2026-12-09"));
+    let msgs = vec![
+      json!({"from": "ash", "strand": "people", "text": "hi"}),
+      json!({"from": "miso", "text": "", "steps": ["Bash: ls"]}),
+      json!({"from": "miso", "text": "done"}),
+    ];
+    assert_eq!(day_text(&msgs, "ash"), "ash: hi\n\n[miso steps: Bash: ls]\n\nmiso: done\n\n");
+    let long = vec![json!({"from": "miso", "text": "é".repeat(200_000)})];
+    let cut = day_text(&long, "ash");
+    assert!(cut.len() < 310_000 && cut.contains("left out"));
   }
 
   #[test]
