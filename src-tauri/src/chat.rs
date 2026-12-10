@@ -59,6 +59,8 @@ const TOGGLE: &str = r#"<style>
   background: var(--card); border: 1px solid var(--line); border-radius: .8rem; border-bottom-left-radius: .2rem; }
 #doing .dots { padding: 0; background: none; border: 0; border-radius: 0; }
 #doingStep:empty { display: none; }
+/* a very long message (a resumed session's context, say) is at most half the pane high, and scrolls inside */
+.msg { max-height: 50vh; overflow-y: auto; }
 #miso-toggle { position: fixed; top: .5rem; right: .9rem; z-index: 5; width: 1.9rem; height: 1.9rem; padding: 0; border: 0; border-radius: 50%;
   background: var(--line); color: var(--soft); font: 600 .72rem ui-monospace, monospace; cursor: pointer; opacity: .75; }
 #miso-toggle:hover { color: var(--ink); opacity: 1; }
