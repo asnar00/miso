@@ -61,6 +61,14 @@ const TOGGLE: &str = r#"<style>
 #doingStep:empty { display: none; }
 /* a very long message (a resumed session's context, say) is at most half the pane high, and scrolls inside */
 .msg { max-height: 50vh; overflow-y: auto; }
+/* until the first messages arrive (a remote project's take seconds, over ssh) */
+#miso-loading { margin: 3rem auto; display: flex; flex-direction: column; align-items: center; gap: .6rem; color: var(--soft); font-size: .85rem; }
+#miso-loading .dots { display: inline-flex; gap: .3rem; }
+#miso-loading .dots i { width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: miso-dot 1.2s infinite ease-in-out; }
+#miso-loading .dots i:nth-child(2) { animation-delay: .15s; }
+#miso-loading .dots i:nth-child(3) { animation-delay: .3s; }
+#miso-loading[hidden] { display: none; }
+@keyframes miso-dot { 0%, 60%, 100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-.2rem); } }
 #miso-toggle { position: fixed; top: .5rem; right: .9rem; z-index: 5; width: 1.9rem; height: 1.9rem; padding: 0; border: 0; border-radius: 50%;
   background: var(--line); color: var(--soft); font: 600 .72rem ui-monospace, monospace; cursor: pointer; opacity: .75; }
 #miso-toggle:hover { color: var(--ink); opacity: 1; }
@@ -73,6 +81,18 @@ const TOGGLE: &str = r#"<style>
   b.id = 'miso-toggle'; b.type = 'button'; b.textContent = '>_'; b.title = 'Terminal (⇧⌘M)';
   b.onclick = () => fetch(location.pathname.replace(/\/$/, '') + '/toggle', { method: 'POST' });
   document.body.append(b);
+  // "Loading conversation…" until the first messages arrive, or the page says there are none
+  const list = document.getElementById('list'), empty = document.getElementById('empty');
+  if (list) {
+    const load = document.createElement('div');
+    load.id = 'miso-loading';
+    load.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span>Loading conversation…</span>';
+    list.before(load);
+    const done = () => { if (list.children.length || (empty && !empty.hidden)) load.hidden = true; };
+    new MutationObserver(done).observe(list, { childList: true });
+    if (empty) new MutationObserver(done).observe(empty, { attributes: true, attributeFilter: ['hidden'] });
+    done();
+  }
   const form = document.getElementById('say');
   // Send as an icon, so the box for typing has the room
   const send = form && form.querySelector('button[type=submit]');
