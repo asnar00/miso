@@ -54,6 +54,11 @@ const TOGGLE: &str = r#"<style>
 /* nøøb teal, from Ash's desktop background, for the highlights and buttons (Ash, 2026-12-10) */
 :root { --accent: #019080; --mine: #d4ece8; }
 @media (prefers-color-scheme: dark) { :root { --accent: #019080; --mine: #12403a; } }
+/* while the agent works: the dots and its latest step in one bubble, like a message (Ash, 2026-12-10) */
+#doing { width: fit-content; max-width: 88%; margin: .4rem 0 0; padding: .4rem .65rem; gap: .45rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: .8rem; border-bottom-left-radius: .2rem; }
+#doing .dots { padding: 0; background: none; border: 0; border-radius: 0; }
+#doingStep:empty { display: none; }
 #miso-toggle, #say #miso-toggle { flex: none; align-self: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%;
   background: var(--line); color: var(--soft); font: 600 .75rem ui-monospace, monospace; cursor: pointer; }
 #miso-toggle:hover, #say #miso-toggle:hover { color: var(--ink); }
