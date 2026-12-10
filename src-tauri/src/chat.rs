@@ -69,6 +69,11 @@ const TOGGLE: &str = r#"<style>
   const place = () => { const inForm = form && !form.hidden; b.classList.toggle('loose', !inForm); if (inForm) form.prepend(b); else document.body.append(b); };
   place();
   if (form) new MutationObserver(place).observe(form, { attributes: true, attributeFilter: ['hidden'] });
+  // given the keyboard (its project selected), the caret goes in the box for typing,
+  // unless Ash is selecting text to copy
+  const caret = () => { const box = form && form.querySelector('textarea'); if (box && !form.hidden && !String(getSelection())) box.focus(); };
+  addEventListener('focus', caret);
+  if (form) new MutationObserver(() => document.hasFocus() && caret()).observe(form, { attributes: true, attributeFilter: ['hidden'] });
 })();
 </script>
 "#;
@@ -85,12 +90,61 @@ struct Transcript {
   steps: Option<(u64, Vec<String>)>,
 }
 
+/// A remote project's transcript (on its host): where it is, and when that and the file
+/// were last looked at over ssh.
+#[derive(Default)]
+struct Remote {
+  file: Option<String>,
+  found: Option<Instant>,
+  fetched: Option<Instant>,
+}
+
+/// Run `cmd` on `host` (the `mini` script for "mini", as misod connects to it; else ssh),
+/// giving up after 15 s; its output if it worked.
+fn on_host(host: &str, cmd: &str) -> Option<Vec<u8>> {
+  let mini = dirs::home_dir().map(|h| h.join(".local/bin/mini")).filter(|p| p.is_file());
+  let mut c = match (host, mini) {
+    ("mini", Some(m)) => {
+      let mut c = std::process::Command::new(m);
+      c.arg(cmd);
+      c
+    }
+    _ => {
+      let mut c = std::process::Command::new("ssh");
+      c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, cmd]);
+      c
+    }
+  };
+  let mut child = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+  let mut out = child.stdout.take()?;
+  let reader = std::thread::spawn(move || {
+    let mut v = vec![];
+    let _ = out.read_to_end(&mut v);
+    v
+  });
+  let t0 = Instant::now();
+  loop {
+    match child.try_wait() {
+      Ok(Some(st)) => {
+        let v = reader.join().ok()?;
+        return st.success().then_some(v);
+      }
+      Ok(None) if t0.elapsed() < Duration::from_secs(15) => std::thread::sleep(Duration::from_millis(50)),
+      _ => {
+        let _ = child.kill();
+        return None;
+      }
+    }
+  }
+}
+
 pub struct Chat {
   pub port: u16,
   home: PathBuf,
   misod_port: u16,
   app: AppHandle,
   transcripts: Mutex<HashMap<String, Transcript>>,
+  remotes: Mutex<HashMap<String, Remote>>,
   viewer: Mutex<Option<String>>,
   /// a summary being written now (only one at a time)
   summarising: Mutex<bool>,
@@ -276,7 +330,12 @@ impl Transcript {
     if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
       return;
     }
-    let mut r = BufReader::new(f);
+    self.ingest(BufReader::new(f), human, agent);
+  }
+
+  /// Take in the complete lines of what follows `offset` (a line still being written is
+  /// left for next time).
+  fn ingest(&mut self, mut r: impl BufRead, human: &str, agent: &str) {
     let mut line = String::new();
     loop {
       line.clear();
@@ -354,6 +413,7 @@ impl Chat {
       misod_port,
       app,
       transcripts: Mutex::new(HashMap::new()),
+      remotes: Mutex::new(HashMap::new()),
       viewer: Mutex::new(None),
       summarising: Mutex::new(false),
       failed: Mutex::new(Default::default()),
@@ -369,18 +429,23 @@ impl Chat {
     Some(chat)
   }
 
-  /// The project (name, path) a code names, from misod's state.
+  /// The project (name, place) a code names, from misod's state: the place is its path,
+  /// or `host:path` for a remote project.
   fn project(&self, code: &str) -> Option<(String, String)> {
     self.project_status(code).map(|(n, p, _)| (n, p))
   }
 
-  /// The project (name, path, agent status) a code names, from misod's state.
+  /// The project (name, place as `project` gives it, agent status) a code names.
   fn project_status(&self, code: &str) -> Option<(String, String, String)> {
     let st = crate::misod_get(self.misod_port, "/state")?;
     st["projects"].as_array()?.iter().find_map(|p| {
       let name = p["name"].as_str()?;
-      (code_for(name) == code && p["browser"].as_bool() != Some(true))
-        .then(|| (name.to_string(), p["path"].as_str().unwrap_or("").to_string(), p["status"].as_str().unwrap_or("").to_string()))
+      let path = p["path"].as_str().unwrap_or("");
+      let place = match p["host"].as_str() {
+        Some(h) if !h.is_empty() => format!("{h}:{path}"),
+        _ => path.to_string(),
+      };
+      (code_for(name) == code && p["browser"].as_bool() != Some(true)).then(|| (name.to_string(), place, p["status"].as_str().unwrap_or("").to_string()))
     })
   }
 
@@ -389,8 +454,67 @@ impl Chat {
     recorded.filter(|p| p.is_file()).or_else(|| newest_jsonl(&claude_dir(path)))
   }
 
+  /// A remote project's messages with id > after: its transcript on the host is found
+  /// (again each minute) as the newest in Claude Code's folder for a directory named like
+  /// the project (the mini keeps projects in `~/<name>` or `~/projects/<name>`), and what
+  /// has been added to it is fetched at most every 3 s, without holding the lock.
+  fn remote_messages(&self, project: &str, host: &str, path: &str, after: u64) -> Vec<Value> {
+    let base = path.rsplit('/').next().unwrap_or(project);
+    let (file, due) = {
+      let mut rs = self.remotes.lock().unwrap();
+      let r = rs.entry(project.to_string()).or_default();
+      if r.found.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+        r.found = Some(Instant::now());
+        drop(rs);
+        let cmd = format!("setopt nullglob 2>/dev/null; ls -t ~/.claude/projects/*-{}/*.jsonl | head -1", code_for(base));
+        let found = on_host(host, &cmd).and_then(|o| String::from_utf8(o).ok()).map(|s| s.trim().to_string());
+        let found = found.filter(|f| f.ends_with(".jsonl") && f.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)));
+        rs = self.remotes.lock().unwrap();
+        let r = rs.entry(project.to_string()).or_default();
+        if found.is_some() {
+          r.file = found;
+        }
+      }
+      let r = rs.get_mut(project).unwrap();
+      let due = r.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(3));
+      if due {
+        r.fetched = Some(Instant::now());
+      }
+      (r.file.clone(), due)
+    };
+    let Some(file) = file else { return vec![] };
+    let human = human_name();
+    let offset = {
+      let mut all = self.transcripts.lock().unwrap();
+      let t = all.entry(project.to_string()).or_default();
+      let p = PathBuf::from(&file);
+      if t.path != p {
+        let changed = !t.path.as_os_str().is_empty();
+        *t = Transcript { path: p, ..Default::default() };
+        if changed {
+          let _ = self.app.emit_to("ui", "chat-reload", json!({ "project": project }));
+        }
+      }
+      t.offset
+    };
+    if due {
+      if let Some(data) = on_host(host, &format!("tail -c +{} {file}", offset + 1)) {
+        let mut all = self.transcripts.lock().unwrap();
+        let t = all.entry(project.to_string()).or_default();
+        if t.offset == offset && t.path == PathBuf::from(&file) {
+          t.ingest(&data[..], &human, project);
+        }
+      }
+    }
+    let all = self.transcripts.lock().unwrap();
+    all.get(project).map(|t| t.messages.iter().filter(|m| m["id"].as_u64().unwrap_or(0) > after).cloned().collect()).unwrap_or_default()
+  }
+
   /// The project's messages with id > after, read fresh from its transcript.
   fn messages(&self, project: &str, path: &str, after: u64) -> Vec<Value> {
+    if let Some((host, rpath)) = path.split_once(':').filter(|(h, _)| !h.starts_with('/') && !h.is_empty()) {
+      return self.remote_messages(project, host, rpath, after);
+    }
     let Some(file) = self.transcript_path(project, path) else { return vec![] };
     let mut all = self.transcripts.lock().unwrap();
     let t = all.entry(project.to_string()).or_default();

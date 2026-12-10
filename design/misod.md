@@ -359,12 +359,15 @@ edits its command.
 - `focus_view(id | null)`: give the keyboard to that tab's page, or (null) to the interface.
 - `chat_show(project | null, x, y, w, h)`: show that project's chat view over the
   terminal area (creating it), or hide them all (every project shows its chat view unless
-  ⇧⌘M has switched it to its terminal, kept in the interface's localStorage); `chat_action(project, op)`:
+  ⇧⌘M has switched it to its terminal, kept in the interface's localStorage; selecting a
+  project gives the keyboard to its chat's box for typing, or to its terminal); `chat_action(project, op)`:
   reload/focus/devtools. The chat view (`src-tauri/src/chat.rs`) is huddle's page
   (`chat.html`, its one-column page, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
   127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code
   transcript (`$MISO_HOME/sessions/<project>`, recorded by the status hook, else the
-  newest in `~/.claude/projects/<path>`). Nothing goes to huddle. Text typed there is
+  newest in `~/.claude/projects/<path>`; for a remote project, the newest on its host in
+  Claude Code's folder for a directory named like the project, fetched over ssh, through
+  the `mini` script for `mini`). Nothing goes to huddle. Text typed there is
   emitted as `chat-say` `{project, text}`, and the interface types it into the terminal
   (as a bracketed paste if it has more than one line, then Enter). When the project's
   agent moves to another session, `chat-reload` `{project}` is emitted. Links open as

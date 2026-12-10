@@ -263,8 +263,7 @@ function toggleChat() {
   const on = !chatOn(p);
   localStorage.setItem(`chat:${p.name}`, on ? "1" : "0");
   syncChat();
-  if (on) setTimeout(() => invoke("chat_action", { project: p.name, op: "focus" }).catch(() => {}), 100);
-  else focusTerm();
+  focusTerm(); // the chat's box for typing, or the terminal
 }
 // Text typed in the chat view goes into the agent's terminal as if typed there; more
 // than one line goes as a bracketed paste, so its newlines don't send it early.
@@ -457,7 +456,7 @@ function renderProjects() {
         `${dot ? "\nagent: " + p.status : ""}\n(right-click to change the command)`,
       active,
       dot,
-      onSelect: () => send({ t: "project_select", name: p.name }),
+      onSelect: () => selectProject(p), // keys.js: and the keyboard goes to its prompt
       onClose: () => {
         if (confirm(`Close ${p.name}? Its terminal will be ended.`)) send({ t: "project_close", name: p.name });
       },

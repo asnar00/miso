@@ -137,6 +137,13 @@ function focusTerm() {
     else $("url").focus();
     return;
   }
+  // a project showing its chat view: the chat's box for typing (chat.rs puts the caret
+  // there when its page gets the keyboard); tried again while the view is being made
+  if (chatOn(p)) {
+    const go = (n) => invoke("chat_action", { project: p.name, op: "focus" }).catch(() => n && setTimeout(() => go(n - 1), 150));
+    go(5);
+    return;
+  }
   const t = p && terms[p.name];
   if (!t) return;
   invoke("focus_view", { id: null }).catch(() => {});
