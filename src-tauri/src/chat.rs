@@ -88,6 +88,9 @@ struct Transcript {
   messages: Vec<Value>,
   /// tool calls since the last message, not yet sent: (id of the first, labels)
   steps: Option<(u64, Vec<String>)>,
+  /// what Ash sent from the page and is already shown (the quick readback), waiting for
+  /// Claude Code to record it, when it is not shown again: (text, when sent)
+  pending: Vec<(String, Instant)>,
 }
 
 /// A remote project's transcript (on its host): where it is, and when that and the file
@@ -158,7 +161,14 @@ const SUMMARY_PROMPT: &str = "You are given one day of a conversation between a 
 
 /// Today's date in UTC, as the transcript's timestamps have it (YYYY-MM-DD).
 fn utc_today() -> String {
-  let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+  utc_now()[..10].to_string()
+}
+
+/// Now, as the transcript's timestamps have it (2026-12-10T10:00:00.000Z).
+fn utc_now() -> String {
+  let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+  let secs = now.as_secs();
+  let (hh, mm, ss) = (secs / 3600 % 24, secs / 60 % 60, secs % 60);
   // days since 1970-01-01 to a civil date (Howard Hinnant's algorithm)
   let z = (secs / 86400) as i64 + 719468;
   let era = z.div_euclid(146097);
@@ -169,7 +179,7 @@ fn utc_today() -> String {
   let d = doy - (153 * mp + 2) / 5 + 1;
   let m = if mp < 10 { mp + 3 } else { mp - 9 };
   let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-  format!("{y:04}-{m:02}-{d:02}")
+  format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.{:03}Z", now.subsec_millis())
 }
 
 /// The UTC day of a message (its `at`), if it has one.
@@ -360,6 +370,12 @@ impl Transcript {
         Some("user") => {
           if let Some(text) = typed_text(&d) {
             self.flush_steps(agent);
+            // already shown when it was sent from the page
+            self.pending.retain(|(_, t)| t.elapsed() < Duration::from_secs(600));
+            if let Some(i) = self.pending.iter().position(|(p, _)| p.trim() == text.trim()) {
+              self.pending.remove(i);
+              continue;
+            }
             self.messages.push(json!({ "id": id, "from": human, "at": at, "text": text, "strand": "people" }));
           }
         }
@@ -757,20 +773,20 @@ impl Chat {
     if text.is_empty() {
       return respond_json(s, "400 Bad Request", &json!({ "error": "nothing to send" }));
     }
-    let before = self.messages(&project, &ppath, 0).last().and_then(|m| m["id"].as_u64()).unwrap_or(0);
     if self.app.emit_to("ui", "chat-say", json!({ "project": project, "text": text })).is_err() {
       return respond_json(s, "503 Service Unavailable", &json!({ "error": "miso's window isn't answering" }));
     }
-    let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs(3) {
-      let mine = self.messages(&project, &ppath, before).into_iter().find(|m| m["strand"] == "people" && m["text"] == text);
-      if let Some(m) = mine {
-        return respond_json(s, "200 OK", &json!({ "id": m["id"] }));
-      }
-      std::thread::sleep(Duration::from_millis(200));
-    }
-    // queued behind a turn in progress: it shows when Claude Code takes it
-    respond_json(s, "200 OK", &json!({ "id": before + 1 }))
+    // the quick readback: shown at once as the next message; when Claude Code records it,
+    // that copy is not shown again (Transcript::pending)
+    let _ = self.messages(&project, &ppath, u64::MAX);
+    let mut all = self.transcripts.lock().unwrap();
+    let t = all.entry(project.clone()).or_default();
+    // steps in progress become a message first: the page reads only ids above the last it has
+    t.flush_steps(&project);
+    let id = t.messages.last().and_then(|m| m["id"].as_u64()).unwrap_or(0) + 1;
+    t.messages.push(json!({ "id": id, "from": human_name(), "at": utc_now(), "text": text, "strand": "people" }));
+    t.pending.push((text.to_string(), Instant::now()));
+    respond_json(s, "200 OK", &json!({ "id": id }))
   }
 }
 
@@ -835,6 +851,14 @@ mod tests {
     t.update("ash", "miso");
     assert_eq!(t.messages.last().unwrap()["text"], "again");
     assert_eq!(t.messages.last().unwrap()["id"], 1000);
+    // a message sent from the page is shown at once, and not again when it is recorded
+    let id = t.messages.last().unwrap()["id"].as_u64().unwrap() + 1;
+    t.messages.push(json!({"id": id, "from": "ash", "at": "", "text": "quick", "strand": "people"}));
+    t.pending.push(("quick".into(), Instant::now()));
+    std::fs::OpenOptions::new().append(true).open(&f).unwrap().write_all(b"{\"type\":\"user\",\"turnOrigin\":\"human\",\"message\":{\"content\":\"quick\"}}\n").unwrap();
+    t.update("ash", "miso");
+    assert_eq!(t.messages.iter().filter(|m| m["text"] == "quick").count(), 1);
+    assert!(t.pending.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
   }
 

@@ -369,7 +369,8 @@ edits its command.
   Claude Code's folder for a directory named like the project, fetched over ssh, through
   the `mini` script for `mini`). Nothing goes to huddle. Text typed there is
   emitted as `chat-say` `{project, text}`, and the interface types it into the terminal
-  (as a bracketed paste if it has more than one line, then Enter). When the project's
+  (as a bracketed paste if it has more than one line, then Enter); the feed shows it at
+  once, and not again when Claude Code records it. When the project's
   agent moves to another session, `chat-reload` `{project}` is emitted. Links open as
   tabs (`tab-new-window` with `id` 0). Each UTC day before today is summarised once
   (`claude -p` with Haiku, no tools: the day's messages go to Claude, as the session's own
