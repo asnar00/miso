@@ -77,6 +77,13 @@ History, in commits:
 - Adding a project never moves the selection or the keyboard, unless Ash used the +
   popup.
 - The tab metadata is always available to agents: `$MISO_STATE`, `$MISO_API/tabs`.
+- The left pane is the **chat view** by default (2026-12-10; deployed, and Ash: "a thing of
+  absolute and total beauty"): huddle's chat.html served locally from the agent's
+  transcript, in nøøb teal (#019080), past days folded into summaries, working dots with
+  the current step, the switch (⇧⌘M) in the pane's top-right corner. The terminal stays
+  one click away. Ash's eventual aim: the left column does all the agent interaction,
+  huddles included (not built yet). Page changes go through huddle-ash (chat.html);
+  miso's own CSS/JS additions are `TOGGLE` in `src-tauri/src/chat.rs`.
 - Icon: a black-and-white woodcut miso bowl with `>_` in the soup (`design/icon.svg`).
   Ash called it done; don't change it unasked.
 
