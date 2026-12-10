@@ -358,7 +358,8 @@ edits its command.
 - `set_browser_bounds(x, y, w, h)`: where the content pane is.
 - `focus_view(id | null)`: give the keyboard to that tab's page, or (null) to the interface.
 - `chat_show(project | null, x, y, w, h)`: show that project's chat view over the
-  terminal area (creating it), or hide them all; `chat_action(project, op)`:
+  terminal area (creating it), or hide them all (every project shows its chat view unless
+  ⇧⌘M has switched it to its terminal, kept in the interface's localStorage); `chat_action(project, op)`:
   reload/focus/devtools. The chat view (`src-tauri/src/chat.rs`) is huddle's page
   (`chat.html`, its one-column page, fetched from huddle and cached in `$MISO_HOME/chat/`) served on
   127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code

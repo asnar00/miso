@@ -242,7 +242,14 @@ function reportBounds() {
 
 // The chat view (src-tauri/src/chat.rs): huddle's page showing the agent's conversation,
 // over the terminal, for projects Ash has switched to it (⇧⌘M; kept in localStorage).
-const chatOn = (p) => !!p && !p.browser && localStorage.getItem(`chat:${p.name}`) === "1";
+// The chat view is the default for every project (Ash, 2026-12-10: "switch all miso tabs to the
+// new message view"); ⇧⌘M on a project keeps it on the terminal ("0"). Once, the choices made
+// before that are cleared, so every project starts in the chat view.
+if (!localStorage.getItem("chat-default")) {
+  for (const k of Object.keys(localStorage)) if (k.startsWith("chat:")) localStorage.removeItem(k);
+  localStorage.setItem("chat-default", "1");
+}
+const chatOn = (p) => !!p && !p.browser && localStorage.getItem(`chat:${p.name}`) !== "0";
 function syncChat() {
   const p = current();
   const on = $("popup").hidden && chatOn(p);
