@@ -46,10 +46,10 @@ use tauri::{AppHandle, Emitter};
 /// huddle's one-column page for a session (viewer.html's fields and requests).
 const VIEWER_URL: &str = "https://huddle.xn--nb-lkaa.org/chat.html";
 
-/// miso's own addition to the page: its colours, and the switch back to the terminal, at the left end of
-/// the box for typing (the bottom-left corner, where the window's switch is over the
-/// terminal; Ash, 2026-12-10). It asks this server (`POST /<code>/toggle`), which tells
-/// the interface.
+/// miso's own addition to the page: its colours, the working bubble, Send as an icon, and
+/// the switch back to the terminal, in the top-right corner (where the window's switch is
+/// over the terminal; Ash, 2026-12-10). The switch asks this server (`POST /<code>/toggle`),
+/// which tells the interface.
 const TOGGLE: &str = r#"<style>
 /* nøøb teal, from Ash's desktop background, for the highlights and buttons (Ash, 2026-12-10) */
 :root { --accent: #019080; --mine: #d4ece8; }
@@ -59,21 +59,25 @@ const TOGGLE: &str = r#"<style>
   background: var(--card); border: 1px solid var(--line); border-radius: .8rem; border-bottom-left-radius: .2rem; }
 #doing .dots { padding: 0; background: none; border: 0; border-radius: 0; }
 #doingStep:empty { display: none; }
-#miso-toggle, #say #miso-toggle { flex: none; align-self: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%;
-  background: var(--line); color: var(--soft); font: 600 .75rem ui-monospace, monospace; cursor: pointer; }
-#miso-toggle:hover, #say #miso-toggle:hover { color: var(--ink); }
-#miso-toggle.loose { position: fixed; left: .6rem; bottom: .6rem; }
+#miso-toggle { position: fixed; top: .5rem; right: .9rem; z-index: 5; width: 1.9rem; height: 1.9rem; padding: 0; border: 0; border-radius: 50%;
+  background: var(--line); color: var(--soft); font: 600 .72rem ui-monospace, monospace; cursor: pointer; opacity: .75; }
+#miso-toggle:hover { color: var(--ink); opacity: 1; }
+#say button[type=submit] { width: 2.15rem; height: 2.15rem; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+#say button[type=submit] svg { display: block; }
 </style>
 <script>
 (() => {
   const b = document.createElement('button');
   b.id = 'miso-toggle'; b.type = 'button'; b.textContent = '>_'; b.title = 'Terminal (⇧⌘M)';
   b.onclick = () => fetch(location.pathname.replace(/\/$/, '') + '/toggle', { method: 'POST' });
+  document.body.append(b);
   const form = document.getElementById('say');
-  // in the box for typing; loose in the corner while there is none
-  const place = () => { const inForm = form && !form.hidden; b.classList.toggle('loose', !inForm); if (inForm) form.prepend(b); else document.body.append(b); };
-  place();
-  if (form) new MutationObserver(place).observe(form, { attributes: true, attributeFilter: ['hidden'] });
+  // Send as an icon, so the box for typing has the room
+  const send = form && form.querySelector('button[type=submit]');
+  if (send) {
+    send.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3.5M3.8 7.5 8 3.3l4.2 4.2"/></svg>';
+    send.setAttribute('aria-label', 'Send'); send.title = 'Send (Enter)';
+  }
   // given the keyboard (its project selected), the caret goes in the box for typing,
   // unless Ash is selecting text to copy
   const caret = () => { const box = form && form.querySelector('textarea'); if (box && !form.hidden && !String(getSelection())) box.focus(); };

@@ -378,7 +378,7 @@ edits its command.
   `summaries` carries them, so the page shows each past day as its "In short" line.
   While the agent is `working`, the feed's `activity` is `{from, steps, n}` (the tool
   calls since its last message) and the feed answers within 2 s. The page has miso's
-  switch back to the terminal at its bottom left (`POST /<code>/toggle`, emitted as
+  switch back to the terminal at its top right (`POST /<code>/toggle`, emitted as
   `chat-toggle` `{project}`); over the terminal the window's own switch is in the same
   corner.
 - Page loads and title changes are emitted to the interface as `tab-page`
