@@ -46,11 +46,14 @@ use tauri::{AppHandle, Emitter};
 /// huddle's one-column page for a session (viewer.html's fields and requests).
 const VIEWER_URL: &str = "https://huddle.xn--nb-lkaa.org/chat.html";
 
-/// miso's own addition to the page: the switch back to the terminal, at the left end of
+/// miso's own addition to the page: its colours, and the switch back to the terminal, at the left end of
 /// the box for typing (the bottom-left corner, where the window's switch is over the
 /// terminal; Ash, 2026-12-10). It asks this server (`POST /<code>/toggle`), which tells
 /// the interface.
 const TOGGLE: &str = r#"<style>
+/* nøøb teal, from Ash's desktop background, for the highlights and buttons (Ash, 2026-12-10) */
+:root { --accent: #019080; --mine: #d4ece8; }
+@media (prefers-color-scheme: dark) { :root { --accent: #019080; --mine: #12403a; } }
 #miso-toggle, #say #miso-toggle { flex: none; align-self: center; width: 2rem; height: 2rem; padding: 0; border: 0; border-radius: 50%;
   background: var(--line); color: var(--soft); font: 600 .75rem ui-monospace, monospace; cursor: pointer; }
 #miso-toggle:hover, #say #miso-toggle:hover { color: var(--ink); }
