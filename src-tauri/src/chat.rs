@@ -81,6 +81,14 @@ const TOGGLE: &str = r#"<style>
   b.id = 'miso-toggle'; b.type = 'button'; b.textContent = '>_'; b.title = 'Terminal (⇧⌘M)';
   b.onclick = () => fetch(location.pathname.replace(/\/$/, '') + '/toggle', { method: 'POST' });
   document.body.append(b);
+  // the page reports a failure with alert(), which miso's webview may not show: a note instead
+  window.alert = (msg) => {
+    const n = document.createElement('div');
+    n.textContent = String(msg);
+    n.style.cssText = 'position:fixed;left:.6rem;right:.6rem;bottom:4rem;z-index:6;padding:.5rem .7rem;border-radius:.6rem;background:#7a2d1f;color:#fff;font-size:.85rem';
+    document.body.append(n);
+    setTimeout(() => n.remove(), 6000);
+  };
   // "Loading conversation…" until the first messages arrive, or the page says there are none
   const list = document.getElementById('list'), empty = document.getElementById('empty');
   if (list) {
@@ -130,14 +138,16 @@ struct Transcript {
 struct Remote {
   file: Option<String>,
   found: Option<Instant>,
-  fetched: Option<Instant>,
+  /// the stream of the file's new lines (`tail -f` over ssh): (file, local pid, started)
+  stream: Option<(String, u32)>,
+  started: Option<Instant>,
 }
 
-/// Run `cmd` on `host` (the `mini` script for "mini", as misod connects to it; else ssh),
-/// giving up after 15 s; its output if it worked.
-fn on_host(host: &str, cmd: &str) -> Option<Vec<u8>> {
+/// A command that runs `cmd` on `host`: the `mini` script for "mini", as misod connects to
+/// it; else ssh.
+fn host_command(host: &str, cmd: &str) -> std::process::Command {
   let mini = dirs::home_dir().map(|h| h.join(".local/bin/mini")).filter(|p| p.is_file());
-  let mut c = match (host, mini) {
+  match (host, mini) {
     ("mini", Some(m)) => {
       let mut c = std::process::Command::new(m);
       c.arg(cmd);
@@ -145,10 +155,15 @@ fn on_host(host: &str, cmd: &str) -> Option<Vec<u8>> {
     }
     _ => {
       let mut c = std::process::Command::new("ssh");
-      c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", host, cmd]);
+      c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=15", host, cmd]);
       c
     }
-  };
+  }
+}
+
+/// Run `cmd` on `host`, giving up after 15 s; its output if it worked.
+fn on_host(host: &str, cmd: &str) -> Option<Vec<u8>> {
+  let mut c = host_command(host, cmd);
   let mut child = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
   let mut out = child.stdout.take()?;
   let reader = std::thread::spawn(move || {
@@ -503,11 +518,11 @@ impl Chat {
 
   /// A remote project's messages with id > after: its transcript on the host is found
   /// (again each minute) as the newest in Claude Code's folder for a directory named like
-  /// the project (the mini keeps projects in `~/<name>` or `~/projects/<name>`), and what
-  /// has been added to it is fetched at most every 3 s, without holding the lock.
-  fn remote_messages(&self, project: &str, host: &str, path: &str, after: u64) -> Vec<Value> {
+  /// the project (the mini keeps projects in `~/<name>` or `~/projects/<name>`), and its
+  /// new lines arrive as they are written, over one ssh connection kept open (`stream`).
+  fn remote_messages(self: &Arc<Self>, project: &str, host: &str, path: &str, after: u64) -> Vec<Value> {
     let base = path.rsplit('/').next().unwrap_or(project);
-    let (file, due) = {
+    let file = {
       let mut rs = self.remotes.lock().unwrap();
       let r = rs.entry(project.to_string()).or_default();
       if r.found.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -522,15 +537,13 @@ impl Chat {
           r.file = found;
         }
       }
-      let r = rs.get_mut(project).unwrap();
-      let due = r.fetched.is_none_or(|t| t.elapsed() > Duration::from_secs(3));
-      if due {
-        r.fetched = Some(Instant::now());
-      }
-      (r.file.clone(), due)
+      rs.get(project).and_then(|r| r.file.clone())
     };
-    let Some(file) = file else { return vec![] };
-    let human = human_name();
+    let pick = |all: &HashMap<String, Transcript>| -> Vec<Value> {
+      all.get(project).map(|t| t.messages.iter().filter(|m| m["id"].as_u64().unwrap_or(0) > after).cloned().collect()).unwrap_or_default()
+    };
+    // not found (yet): what is already here, such as a message just sent
+    let Some(file) = file else { return pick(&self.transcripts.lock().unwrap()) };
     let offset = {
       let mut all = self.transcripts.lock().unwrap();
       let t = all.entry(project.to_string()).or_default();
@@ -544,21 +557,64 @@ impl Chat {
       }
       t.offset
     };
-    if due {
-      if let Some(data) = on_host(host, &format!("tail -c +{} {file}", offset + 1)) {
-        let mut all = self.transcripts.lock().unwrap();
-        let t = all.entry(project.to_string()).or_default();
-        if t.offset == offset && t.path == PathBuf::from(&file) {
-          t.ingest(&data[..], &human, project);
+    {
+      let mut rs = self.remotes.lock().unwrap();
+      let r = rs.entry(project.to_string()).or_default();
+      let streaming = r.stream.as_ref().is_some_and(|(f, _)| *f == file);
+      if !streaming && r.started.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+        if let Some((_, pid)) = r.stream.take() {
+          #[cfg(unix)]
+          unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+          }
         }
+        r.started = Some(Instant::now());
+        let me = self.clone();
+        let (project, host, file) = (project.to_string(), host.to_string(), file.clone());
+        std::thread::spawn(move || me.stream(&project, &host, &file, offset));
       }
     }
-    let all = self.transcripts.lock().unwrap();
-    all.get(project).map(|t| t.messages.iter().filter(|m| m["id"].as_u64().unwrap_or(0) > after).cloned().collect()).unwrap_or_default()
+    pick(&self.transcripts.lock().unwrap())
+  }
+
+  /// Follow a remote transcript from `offset`: `tail -f` on its host, each complete line
+  /// taken in as it comes. Ends when the connection does (`remote_messages` starts it
+  /// again) or the project moves to another file.
+  fn stream(&self, project: &str, host: &str, file: &str, offset: u64) {
+    let mut c = host_command(host, &format!("tail -c +{} -f {file}", offset + 1));
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let Ok(mut child) = c.spawn() else { return };
+    let pid = child.id();
+    if let Some(r) = self.remotes.lock().unwrap().get_mut(project) {
+      r.stream = Some((file.to_string(), pid));
+    }
+    let human = human_name();
+    if let Some(mut out) = child.stdout.take() {
+      let (mut buf, mut carry) = (vec![0u8; 1 << 16], Vec::<u8>::new());
+      loop {
+        let n = match out.read(&mut buf) {
+          Ok(0) | Err(_) => break,
+          Ok(n) => n,
+        };
+        carry.extend_from_slice(&buf[..n]);
+        let Some(end) = carry.iter().rposition(|&b| b == b'\n') else { continue };
+        let lines: Vec<u8> = carry.drain(..=end).collect();
+        let mut all = self.transcripts.lock().unwrap();
+        let Some(t) = all.get_mut(project).filter(|t| t.path == PathBuf::from(file)) else { break };
+        t.ingest(&lines[..], &human, project);
+      }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Some(r) = self.remotes.lock().unwrap().get_mut(project) {
+      if r.stream.as_ref().is_some_and(|(_, p)| *p == pid) {
+        r.stream = None;
+      }
+    }
   }
 
   /// The project's messages with id > after, read fresh from its transcript.
-  fn messages(&self, project: &str, path: &str, after: u64) -> Vec<Value> {
+  fn messages(self: &Arc<Self>, project: &str, path: &str, after: u64) -> Vec<Value> {
     if let Some((host, rpath)) = path.split_once(':').filter(|(h, _)| !h.starts_with('/') && !h.is_empty()) {
       return self.remote_messages(project, host, rpath, after);
     }
@@ -793,7 +849,7 @@ impl Chat {
 
   /// Text typed in the page: into the agent's terminal (by the interface), then answer
   /// with the id it gets in the feed once Claude Code records it (or the next id).
-  fn say(&self, s: &mut TcpStream, body: &Value) {
+  fn say(self: &Arc<Self>, s: &mut TcpStream, body: &Value) {
     let (Some(code), Some(text)) = (body["code"].as_str(), body["text"].as_str()) else {
       return respond_json(s, "400 Bad Request", &json!({ "error": "code and text needed" }));
     };
@@ -809,7 +865,11 @@ impl Chat {
     }
     // the quick readback: shown at once as the next message; when Claude Code records it,
     // that copy is not shown again (Transcript::pending)
-    let _ = self.messages(&project, &ppath, u64::MAX);
+    // (a local transcript is read first; a remote one is not fetched here, which takes
+    // seconds over ssh: the page waits on this answer before it shows anything)
+    if !ppath.contains(':') {
+      let _ = self.messages(&project, &ppath, u64::MAX);
+    }
     let mut all = self.transcripts.lock().unwrap();
     let t = all.entry(project.clone()).or_default();
     // steps in progress become a message first: the page reads only ids above the last it has

@@ -366,8 +366,8 @@ edits its command.
   127.0.0.1:`chat_port` with the project's conversation, read from its Claude Code
   transcript (`$MISO_HOME/sessions/<project>`, recorded by the status hook, else the
   newest in `~/.claude/projects/<path>`; for a remote project, the newest on its host in
-  Claude Code's folder for a directory named like the project, fetched over ssh, through
-  the `mini` script for `mini`). Nothing goes to huddle. Text typed there is
+  Claude Code's folder for a directory named like the project, followed over one ssh
+  connection kept open (`tail -f`, through the `mini` script for `mini`)). Nothing goes to huddle. Text typed there is
   emitted as `chat-say` `{project, text}`, and the interface types it into the terminal
   (as a bracketed paste if it has more than one line, then Enter); the feed shows it at
   once, and not again when Claude Code records it. When the project's
